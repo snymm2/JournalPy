@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | organization_id | INTEGER | PK, always 1 |
 | organization_name | TEXT | NOT NULL |
-| pan_number |	TEXT | UNIQUE, nullable |
+| pan_number |	TEXT | UNIQUE, Nullable |
 | address |	TEXT | Nullable |
 | phone |	TEXT | Nullable |
 | email |	TEXT | Nullable |

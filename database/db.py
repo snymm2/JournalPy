@@ -25,3 +25,10 @@ def initialize_database(db_path=DB_PATH):
         conn.commit()
     finally:
         conn.close()
+
+
+def clear_database(db_path=DB_PATH):
+    """Deletes the local database file and creates a new one from scratch"""
+    Path(db_path).unlink(missing_ok=True)
+    initialize_database(db_path)
+    

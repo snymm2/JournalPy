@@ -1,4 +1,7 @@
-from database.db import get_connection, initialize_database
+from database.db import get_connection, initialize_database, clear_database
+
+import datetime
+import calendar
 
 
 SAMPLE_ACCOUNTS = [
@@ -70,5 +73,52 @@ def seed_database():
                 (fiscal_year_id, period_name, start_date, end_date, status)
                 VALUES (?, 'December 2026', '2026-12-01', '2026-12-31', 'OPEN')
             """, (fy["fiscal_year_id"],))
+    finally:
+        conn.close()
+
+
+def seed_settings():
+    clear_database()
+    conn = get_connection()
+
+    try:
+        with conn:
+            # Initial organization_settings seed data
+            conn.execute("""
+                INSERT OR IGNORE INTO organization_settings
+                (organization_name, currency_code) 
+                VALUES ('Test Company', 'NPR')
+            """)
+
+            # Initial Fiscal Years and Accounting Periods Data
+            today = datetime.date.today()
+            fiscal_year_values = (str(today.year) + "Demo Year", str(today.year) + "-01-01", str(today.year) + "-12-31", 'OPEN')
+            
+            conn.execute("""
+                INSERT OR IGNORE INTO fiscal_years
+                (year_name, start_date, end_date, status)
+                VALUES (?, ?, ?, ?)
+            """, fiscal_year_values)
+
+            fy = conn.execute(
+                "SELECT fiscal_year_id FROM fiscal_years WHERE year_name = ?", (fiscal_year_values[0],)
+            ).fetchone()
+
+            max_days_of_month = calendar.monthrange(today.year, today.month)[1]
+            accounting_period_values = (
+                fy['fiscal_year_id'],
+                today.strftime("%B %Y"),
+                today.strftime("%Y-%m-01"),
+                today.strftime("%Y-%m-") + str(max_days_of_month),
+                'OPEN'
+            )
+            print(accounting_period_values)
+
+            conn.execute("""
+                INSERT OR IGNORE INTO accounting_periods
+                (fiscal_year_id, period_name, start_date, end_date, status)
+                VALUES (?, ?, ?, ?, ?)
+            """, accounting_period_values)
+
     finally:
         conn.close()
