@@ -86,8 +86,8 @@ def seed_settings():
             # Initial organization_settings seed data
             conn.execute("""
                 INSERT OR IGNORE INTO organization_settings
-                (organization_name, currency_code) 
-                VALUES ('Test Company', 'NPR')
+                (organization_name, email, currency_code) 
+                VALUES ('Test Company', 'hello@test.com', 'NPR')
             """)
 
             # Initial Fiscal Years and Accounting Periods Data
@@ -119,6 +119,23 @@ def seed_settings():
                 (fiscal_year_id, period_name, start_date, end_date, status)
                 VALUES (?, ?, ?, ?, ?)
             """, accounting_period_values)
+
+            # Insert parent accounts first, then children.
+            for code, name, account_type, parent_code, is_postable in SAMPLE_ACCOUNTS:
+                parent_id = None
+                if parent_code:
+                    row = conn.execute(
+                        "SELECT account_id FROM accounts WHERE account_code = ?",
+                        (parent_code,),
+                    ).fetchone()
+                    parent_id = row["account_id"] if row else None
+
+                conn.execute("""
+                    INSERT OR IGNORE INTO accounts
+                    (account_code, account_name, account_type, parent_account_id, is_postable)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (code, name, account_type, parent_id, is_postable))
+
 
     finally:
         conn.close()
