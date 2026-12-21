@@ -30,7 +30,9 @@ SAMPLE_TYPES = [
 ]
 
 
-def seed_database():
+def seed_database(demo_entries=0, reset=False):
+    if reset:
+        clear_database()
     initialize_database()
     conn = get_connection()
     try:
@@ -68,17 +70,97 @@ def seed_database():
                 "SELECT fiscal_year_id FROM fiscal_years WHERE year_name = '2026 Demo Year'"
             ).fetchone()
 
-            conn.execute("""
-                INSERT OR IGNORE INTO accounting_periods
-                (fiscal_year_id, period_name, start_date, end_date, status)
-                VALUES (?, 'December 2026', '2026-12-01', '2026-12-31', 'OPEN')
-            """, (fy["fiscal_year_id"],))
+            period_exists = conn.execute("""
+                SELECT 1 FROM accounting_periods
+                WHERE fiscal_year_id=? AND period_name='December 2026'
+            """, (fy["fiscal_year_id"],)).fetchone()
+            if not period_exists:
+                conn.execute("""
+                    INSERT INTO accounting_periods
+                    (fiscal_year_id, period_name, start_date, end_date, status)
+                    VALUES (?, 'December 2026', '2026-12-01', '2026-12-31', 'OPEN')
+                """, (fy["fiscal_year_id"],))
+
+            if demo_entries:
+                seed_demo_data(conn, int(demo_entries))
     finally:
         conn.close()
 
 
+def seed_demo_data(conn, entry_count):
+    """Insert deterministic parties and balanced posted sample journals."""
+    parties = [
+        ("CUST-001", "Demo Customer One", "ORGANIZATION", "CUSTOMER"),
+        ("CUST-002", "Demo Customer Two", "INDIVIDUAL", "CUSTOMER"),
+        ("SUP-001", "Demo Supplier One", "ORGANIZATION", "SUPPLIER"),
+        ("SUP-002", "Demo Supplier Two", "ORGANIZATION", "SUPPLIER"),
+    ]
+    party_ids = []
+    for code, name, party_type, role in parties:
+        conn.execute("""
+            INSERT OR IGNORE INTO parties
+            (party_code, party_name, party_type)
+            VALUES (?, ?, ?)
+        """, (code, name, party_type))
+        party = conn.execute(
+            "SELECT party_id FROM parties WHERE party_code=?", (code,)
+        ).fetchone()
+        party_ids.append(party["party_id"])
+        conn.execute(
+            "INSERT OR IGNORE INTO party_roles (party_id, role_type) VALUES (?, ?)",
+            (party["party_id"], role),
+        )
+
+    period = conn.execute(
+        "SELECT period_id FROM accounting_periods WHERE period_name='December 2026'"
+    ).fetchone()
+    entry_type = conn.execute(
+        "SELECT entry_type_id FROM journal_entry_types WHERE type_name='Journal Voucher'"
+    ).fetchone()
+    expense = conn.execute(
+        "SELECT account_id FROM accounts WHERE account_code='5001'"
+    ).fetchone()
+    cash = conn.execute(
+        "SELECT account_id FROM accounts WHERE account_code='1001'"
+    ).fetchone()
+
+    for index in range(1, int(entry_count) + 1):
+        voucher = f"DEMO-{index:04d}"
+        exists = conn.execute(
+            "SELECT 1 FROM journal_entries WHERE voucher_number=?", (voucher,)
+        ).fetchone()
+        if exists:
+            continue
+        day = ((index - 1) % 31) + 1
+        cursor = conn.execute("""
+            INSERT INTO journal_entries
+            (voucher_number, entry_date, period_id, entry_type_id, narration, status)
+            VALUES (?, ?, ?, ?, ?, 'DRAFT')
+        """, (
+            voucher, f"2026-12-{day:02d}", period["period_id"],
+            entry_type["entry_type_id"], f"Demo journal transaction {index}",
+        ))
+        entry_id = cursor.lastrowid
+        party_id = party_ids[(index - 1) % len(party_ids)]
+        amount = (1000 + (index * 137) % 10000) * 100
+        conn.execute("""
+            INSERT INTO journal_entry_lines
+            (entry_id, account_id, party_id, description, debit_paisa, credit_paisa)
+            VALUES (?, ?, ?, 'Demo expense', ?, 0)
+        """, (entry_id, expense["account_id"], party_id, amount))
+        conn.execute("""
+            INSERT INTO journal_entry_lines
+            (entry_id, account_id, description, debit_paisa, credit_paisa)
+            VALUES (?, ?, 'Demo cash payment', 0, ?)
+        """, (entry_id, cash["account_id"], amount))
+        conn.execute(
+            "UPDATE journal_entries SET status='POSTED' WHERE entry_id=?",
+            (entry_id,),
+        )
+
+
 def seed_settings():
-    clear_database()
+    initialize_database()
     conn = get_connection()
 
     try:

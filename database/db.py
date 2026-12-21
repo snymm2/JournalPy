@@ -22,6 +22,10 @@ def initialize_database(db_path=DB_PATH):
     conn = get_connection(db_path)
     try:
         conn.executescript(schema)
+        conn.execute("""
+            INSERT OR IGNORE INTO schema_migrations
+            (version, description) VALUES (1, 'Initial JournalPy schema')
+        """)
         conn.commit()
     finally:
         conn.close()

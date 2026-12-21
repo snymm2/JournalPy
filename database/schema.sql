@@ -253,3 +253,54 @@ WHEN NEW.parent_account_id = NEW.account_id
 BEGIN
     SELECT RAISE(ABORT, 'Account cannot be its own parent');
 END;
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    description TEXT
+);
+
+CREATE TRIGGER IF NOT EXISTS prevent_account_self_parent_insert
+BEFORE INSERT ON accounts
+WHEN NEW.parent_account_id = NEW.account_id
+BEGIN
+    SELECT RAISE(ABORT, 'Account cannot be its own parent');
+END;
+
+-- Periods must fit inside their fiscal year and may not overlap.
+CREATE TRIGGER IF NOT EXISTS validate_accounting_period_insert
+BEFORE INSERT ON accounting_periods
+BEGIN
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM fiscal_years f
+        WHERE f.fiscal_year_id = NEW.fiscal_year_id
+          AND date(NEW.start_date) >= date(f.start_date)
+          AND date(NEW.end_date) <= date(f.end_date)
+    ) THEN RAISE(ABORT, 'Period is outside its fiscal year') END;
+
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM accounting_periods p
+        WHERE p.fiscal_year_id = NEW.fiscal_year_id
+          AND date(NEW.start_date) <= date(p.end_date)
+          AND date(NEW.end_date) >= date(p.start_date)
+    ) THEN RAISE(ABORT, 'Accounting periods may not overlap') END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS validate_accounting_period_update
+BEFORE UPDATE OF fiscal_year_id, start_date, end_date ON accounting_periods
+BEGIN
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM fiscal_years f
+        WHERE f.fiscal_year_id = NEW.fiscal_year_id
+          AND date(NEW.start_date) >= date(f.start_date)
+          AND date(NEW.end_date) <= date(f.end_date)
+    ) THEN RAISE(ABORT, 'Period is outside its fiscal year') END;
+
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM accounting_periods p
+        WHERE p.period_id <> OLD.period_id
+          AND p.fiscal_year_id = NEW.fiscal_year_id
+          AND date(NEW.start_date) <= date(p.end_date)
+          AND date(NEW.end_date) >= date(p.start_date)
+    ) THEN RAISE(ABORT, 'Accounting periods may not overlap') END;
+END;

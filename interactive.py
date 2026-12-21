@@ -285,24 +285,23 @@ def edit_old_account():
 
 def configure_accounts():
     while True:
-    
-            print("Commands:")
-            print("1. See All Accounts")
-            print("2. Create New Account")
-            print("3. Edit Old Account")
-            print("x. Exit")
-    
-            org_choice = int(input("Your Command:"))
-    
-            match org_choice:
-                case 1:
-                    print_accounts_info()
-                case 2:
-                    create_new_account()
-                case 3:
-                    edit_old_account()
-                case _:
-                    break
+        print("Commands:")
+        print("1. See All Accounts")
+        print("2. Create New Account")
+        print("3. Edit Old Account")
+        print("x. Exit")
+
+        org_choice = int(input("Your Command:"))
+
+        match org_choice:
+            case 1:
+                print_accounts_info()
+            case 2:
+                create_new_account()
+            case 3:
+                edit_old_account()
+            case _:
+                break
 
 def main():
     seed_settings()

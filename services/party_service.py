@@ -1,0 +1,77 @@
+from database.db import get_connection
+
+
+def create_party(party_name, party_type, party_code=None, phone=None, email=None,
+                 address=None, roles=None, db_path=None):
+    if party_type not in ("INDIVIDUAL", "ORGANIZATION"):
+        raise ValueError("party_type must be INDIVIDUAL or ORGANIZATION.")
+
+    conn = get_connection(db_path) if db_path else get_connection()
+    try:
+        with conn:
+            cursor = conn.execute("""
+                INSERT INTO parties
+                (party_code, party_name, party_type, phone, email, address)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (party_code, party_name, party_type, phone, email, address))
+            party_id = cursor.lastrowid
+            for role in roles or []:
+                if role not in ("CUSTOMER", "SUPPLIER", "EMPLOYEE", "OTHER"):
+                    raise ValueError(f"Invalid party role: {role}")
+                conn.execute(
+                    "INSERT OR IGNORE INTO party_roles (party_id, role_type) VALUES (?, ?)",
+                    (party_id, role),
+                )
+            return party_id
+    finally:
+        conn.close()
+
+
+def list_parties(db_path=None):
+    conn = get_connection(db_path) if db_path else get_connection()
+    try:
+        rows = conn.execute("""
+            SELECT p.*, GROUP_CONCAT(pr.role_type, ', ') AS roles
+            FROM parties p
+            LEFT JOIN party_roles pr ON pr.party_id = p.party_id
+            GROUP BY p.party_id
+            ORDER BY p.party_name
+        """).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def get_party_transactions(party_id, start_date=None, end_date=None, db_path=None):
+    clauses = ["je.status = 'POSTED'", "l.party_id = ?"]
+    params = [party_id]
+    if start_date:
+        clauses.append("je.entry_date >= ?")
+        params.append(start_date)
+    if end_date:
+        clauses.append("je.entry_date <= ?")
+        params.append(end_date)
+
+    conn = get_connection(db_path) if db_path else get_connection()
+    try:
+        rows = conn.execute(f"""
+            SELECT je.entry_date, je.voucher_number, je.narration,
+                   a.account_code, a.account_name, l.description,
+                   l.debit_paisa, l.credit_paisa
+            FROM journal_entry_lines l
+            JOIN journal_entries je ON je.entry_id = l.entry_id
+            JOIN accounts a ON a.account_id = l.account_id
+            WHERE {' AND '.join(clauses)}
+            ORDER BY je.entry_date, je.entry_id, l.line_id
+        """, params).fetchall()
+
+        transactions = []
+        running_paisa = 0
+        for row in rows:
+            item = dict(row)
+            running_paisa += item["debit_paisa"] - item["credit_paisa"]
+            item["running_paisa"] = running_paisa
+            transactions.append(item)
+        return transactions
+    finally:
+        conn.close()
