@@ -1,4 +1,6 @@
 import sys
+from datetime import date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from PySide6.QtCore import Qt, QObject, Signal
 from PySide6.QtWidgets import QCompleter
@@ -39,6 +41,34 @@ def fill_table(table, rows, columns):
         for column_index, (_, key) in enumerate(columns):
             value = row.get(key, "")
             table.setItem(row_index, column_index, QTableWidgetItem("" if value is None else str(value)))
+
+
+def rupees_to_paisa(text):
+    cleaned = (text or "").strip().replace("Rs.", "").replace("Rs", "").replace(",", "")
+    if not cleaned:
+        return 0
+    try:
+        rupees = Decimal(cleaned)
+    except InvalidOperation as exc:
+        raise ValueError("Enter a valid number in rupees.") from exc
+    if rupees < 0:
+        raise ValueError("Amounts cannot be negative.")
+    paisa = rupees * 100
+    if paisa != paisa.to_integral_value():
+        raise ValueError("Maximum precision is one paisa.")
+    return int(paisa)
+
+
+def paisa_to_rupees(paisa):
+    if not paisa:
+        return ""
+    return f"{Decimal(int(paisa)) / 100:.2f}"
+
+
+def right_center_alignment():
+    # Python 3.14/PySide enum combinations can recurse; horizontal right alignment
+    # is sufficient for amount cells in the table.
+    return Qt.AlignmentFlag.AlignRight
 
 
 class SearchCombo(QComboBox):
@@ -208,23 +238,53 @@ class JournalWidget(QWidget):
     def __init__(self):
         super().__init__()
         self.editing_entry_id = None
+        self.formatting_amount = False
         layout = QVBoxLayout(self)
-        form = QFormLayout()
         self.voucher = QLineEdit()
-        self.date = QLineEdit()
+        self.date = QLineEdit(date.today().isoformat())
+        self.date.setPlaceholderText("YYYY-MM-DD")
+        self.date.setToolTip("Enter date as YYYY-MM-DD")
+        today = QPushButton("Today")
+        today.clicked.connect(lambda: self.date.setText(date.today().isoformat()))
+        date_row = QHBoxLayout()
+        date_row.addWidget(self.date)
+        date_row.addWidget(today)
         self.narration = QLineEdit()
         self.reference = QLineEdit()
+        form = QFormLayout()
         form.addRow("Voucher", self.voucher)
-        form.addRow("Date", self.date)
+        form.addRow("Date (YYYY-MM-DD)", date_row)
         form.addRow("Narration", self.narration)
         form.addRow("Reference", self.reference)
         layout.addLayout(form)
 
-        self.lines = QTableWidget(4, 4)
-        self.lines.setHorizontalHeaderLabels(["Particulars", "Description", "Debit paisa", "Credit paisa"])
+        self.lines = QTableWidget(3, 5)
+        self.lines.setHorizontalHeaderLabels(["Particulars", "Description", "Debit (Rs.)", "Credit (Rs.)", ""])
+        self.lines.horizontalHeader().setStretchLastSection(False)
+        self.lines.setColumnWidth(0, 360)
+        self.lines.setColumnWidth(1, 150)
+        self.lines.setColumnWidth(2, 115)
+        self.lines.setColumnWidth(3, 115)
+        self.lines.setColumnWidth(4, 55)
+        self.lines.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         layout.addWidget(self.lines)
-        for row in range(4):
-            self.lines.setRowHeight(row, 58)
+        self.line_count = 2
+        self.sync_line_rows()
+        self.lines.itemChanged.connect(self.amount_item_changed)
+
+        add_row = QPushButton("Add line")
+        add_row.clicked.connect(self.add_line)
+        layout.addWidget(add_row)
+
+        totals = QHBoxLayout()
+        totals.addStretch()
+        self.debit_total = QLabel("Debit total: Rs. 0.00")
+        self.credit_total = QLabel("Credit total: Rs. 0.00")
+        self.balance_status = QLabel("Balanced")
+        totals.addWidget(self.debit_total)
+        totals.addWidget(self.credit_total)
+        totals.addWidget(self.balance_status)
+        layout.addLayout(totals)
 
         buttons = QHBoxLayout()
         self.save_draft = QPushButton("Save draft")
@@ -240,10 +300,138 @@ class JournalWidget(QWidget):
         CHANGES.drafts_changed.connect(lambda: None)
         self.refresh_selectors()
 
+    def sync_line_rows(self):
+        self.lines.clearSpans()
+        self.lines.setRowCount(self.line_count + 1)
+        for row in range(self.line_count):
+            self.lines.setRowHeight(row, 72)
+        # Keep the totals row separate from journal lines and span only its
+        # particulars/description area.
+        self.lines.setSpan(self.line_count, 0, 1, 2)
+        total = QTableWidgetItem("TOTAL")
+        total.setTextAlignment(right_center_alignment())
+        self.lines.setItem(self.line_count, 0, total)
+        self.lines.setItem(self.line_count, 2, QTableWidgetItem(""))
+        self.lines.setItem(self.line_count, 3, QTableWidgetItem(""))
+        self.lines.setItem(self.line_count, 4, QTableWidgetItem(""))
+
+    def column_span(self, row, column):
+        for r in range(self.lines.rowCount()):
+            for c in range(self.lines.columnCount()):
+                if self.lines.columnSpan(r, c) > 1:
+                    if r <= row <= r and c <= column < c + self.lines.columnSpan(r, c):
+                        return self.lines.columnSpan(r, c)
+        return 1
+
+    def add_line(self):
+        self.line_count += 1
+        self.sync_line_rows()
+        self.refresh_selectors()
+
+    def remove_line(self, row):
+        if self.line_count <= 2:
+            QMessageBox.information(self, "Journal", "At least two journal lines are required.")
+            return
+        saved = []
+        for source_row in range(self.line_count):
+            if source_row == row:
+                continue
+            container = self.lines.cellWidget(source_row, 0)
+            account = container.findChild(SearchCombo, "account") if container else None
+            party = container.findChild(SearchCombo, "party") if container else None
+            party_enabled = container.findChild(QCheckBox, "party_enabled") if container else None
+            saved.append({
+                "account_id": account.currentData() if account else None,
+                "party_id": party.currentData() if party else None,
+                "party_enabled": party_enabled.isChecked() if party_enabled else False,
+                "description": self.lines.item(source_row, 1).text() if self.lines.item(source_row, 1) else "",
+                "debit": self.lines.item(source_row, 2).text() if self.lines.item(source_row, 2) else "",
+                "credit": self.lines.item(source_row, 3).text() if self.lines.item(source_row, 3) else "",
+            })
+        self.line_count = len(saved)
+        self.sync_line_rows()
+        self.refresh_selectors()
+        for target_row, values in enumerate(saved):
+            container = self.lines.cellWidget(target_row, 0)
+            if container:
+                account = container.findChild(SearchCombo, "account")
+                party = container.findChild(SearchCombo, "party")
+                party_enabled = container.findChild(QCheckBox, "party_enabled")
+                account_index = account.findData(values["account_id"])
+                account.setCurrentIndex(account_index if account_index >= 0 else -1)
+                party_enabled.setChecked(values["party_enabled"])
+                party_index = party.findData(values["party_id"])
+                party.setCurrentIndex(party_index if party_index >= 0 else 0)
+            self.lines.setItem(target_row, 1, QTableWidgetItem(values["description"]))
+            debit_item = QTableWidgetItem(values["debit"])
+            credit_item = QTableWidgetItem(values["credit"])
+            debit_item.setTextAlignment(right_center_alignment())
+            credit_item.setTextAlignment(right_center_alignment())
+            self.lines.setItem(target_row, 2, debit_item)
+            self.lines.setItem(target_row, 3, credit_item)
+        self.update_totals()
+
+    def amount_item_changed(self, item):
+        if self.formatting_amount or item.column() not in (2, 3) or item.row() == self.line_count:
+            return
+        text = item.text().strip()
+        if not text:
+            item.setTextAlignment(right_center_alignment())
+            self.update_totals()
+            return
+        try:
+            paisa = rupees_to_paisa(text)
+        except ValueError:
+            item.setTextAlignment(right_center_alignment())
+            self.update_totals()
+            return
+        self.formatting_amount = True
+        item.setText(f"Rs. {paisa_to_rupees(paisa)}")
+        item.setTextAlignment(right_center_alignment())
+        self.formatting_amount = False
+        self.update_totals()
+
+    def update_totals(self):
+        if not hasattr(self, "line_count"):
+            return
+        debit = credit = 0
+        for row in range(self.line_count):
+            for column, target in ((2, "debit"), (3, "credit")):
+                item = self.lines.item(row, column)
+                if not item or not item.text():
+                    continue
+                try:
+                    amount = rupees_to_paisa(item.text())
+                except ValueError:
+                    amount = 0
+                if target == "debit":
+                    debit += amount
+                else:
+                    credit += amount
+        self.debit_total.setText(f"Debit total: Rs. {paisa_to_rupees(debit)}")
+        self.credit_total.setText(f"Credit total: Rs. {paisa_to_rupees(credit)}")
+        if debit == credit:
+            self.balance_status.setText("Balanced")
+        else:
+            self.balance_status.setText(f"Unbalanced by Rs. {paisa_to_rupees(abs(debit - credit))}")
+        self.lines.blockSignals(True)
+        self.lines.setItem(self.line_count, 2, QTableWidgetItem(f"Rs. {paisa_to_rupees(debit)}"))
+        self.lines.setItem(self.line_count, 3, QTableWidgetItem(f"Rs. {paisa_to_rupees(credit)}"))
+        for col in (2, 3):
+            item = self.lines.item(self.line_count, col)
+            if item:
+                item.setTextAlignment(right_center_alignment())
+        self.lines.blockSignals(False)
+
     def refresh_selectors(self):
         accounts = list_accounts()
         parties = list_parties()
-        for row in range(self.lines.rowCount()):
+        for row in range(self.line_count):
+            remove = QPushButton("×")
+            remove.setToolTip("Remove this line")
+            remove.setFixedWidth(36)
+            remove.clicked.connect(lambda _checked=False, row=row: self.remove_line(row))
+            self.lines.setCellWidget(row, 4, remove)
             if self.lines.cellWidget(row, 0):
                 container = self.lines.cellWidget(row, 0)
                 account = container.findChild(SearchCombo, "account")
@@ -251,10 +439,11 @@ class JournalWidget(QWidget):
                 party_enabled = container.findChild(QCheckBox, "party_enabled")
             else:
                 container = QWidget()
-                container_layout = QHBoxLayout(container)
+                container_layout = QVBoxLayout(container)
                 container_layout.setContentsMargins(2, 2, 2, 2)
                 account = SearchCombo()
                 account.setObjectName("account")
+                account.setMinimumWidth(300)
                 party_enabled = QCheckBox("Party")
                 party_enabled.setObjectName("party_enabled")
                 party = SearchCombo(include_none=True)
@@ -288,12 +477,15 @@ class JournalWidget(QWidget):
     def clear(self):
         self.editing_entry_id = None
         self.voucher.clear()
-        self.date.clear()
+        self.date.setText(date.today().isoformat())
         self.narration.clear()
         self.reference.clear()
         self.voucher.setEnabled(True)
         self.save_draft.setText("Save draft")
-        for row in range(self.lines.rowCount()):
+        self.line_count = 2
+        self.sync_line_rows()
+        self.refresh_selectors()
+        for row in range(self.line_count):
             container = self.lines.cellWidget(row, 0)
             if container:
                 container.findChild(SearchCombo, "account").setCurrentIndex(-1)
@@ -301,10 +493,11 @@ class JournalWidget(QWidget):
                 container.findChild(QCheckBox, "party_enabled").setChecked(False)
             for col in (1, 2, 3):
                 self.lines.setItem(row, col, QTableWidgetItem(""))
+        self.update_totals()
 
     def collect_lines(self):
         lines = []
-        for row in range(self.lines.rowCount()):
+        for row in range(self.line_count):
             container = self.lines.cellWidget(row, 0)
             if not container:
                 continue
@@ -321,13 +514,17 @@ class JournalWidget(QWidget):
                 "account_id": account_id,
                 "party_id": party.currentData() if party_enabled.isChecked() else None,
                 "description": text(1) or None,
-                "debit_paisa": int(text(2) or 0),
-                "credit_paisa": int(text(3) or 0),
+                "debit_paisa": rupees_to_paisa(text(2)),
+                "credit_paisa": rupees_to_paisa(text(3)),
             })
         return lines
 
     def save(self):
         try:
+            try:
+                date.fromisoformat(self.date.text().strip())
+            except ValueError as exc:
+                raise ValueError("Date must use YYYY-MM-DD format.") from exc
             lines = self.collect_lines()
             if self.editing_entry_id:
                 update_draft_entry(
@@ -355,6 +552,7 @@ class JournalWidget(QWidget):
             QMessageBox.critical(self, "Error", str(exc))
             return
         CHANGES.drafts_changed.emit()
+        self.clear()
         QMessageBox.information(self, "Journal", "Draft saved.")
 
     def load_draft(self, entry_id):
@@ -370,8 +568,10 @@ class JournalWidget(QWidget):
         self.narration.setText(header["narration"] or "")
         self.reference.setText(header["reference_number"] or "")
         self.save_draft.setText("Update draft")
+        self.line_count = max(2, len(lines))
+        self.sync_line_rows()
         self.refresh_selectors()
-        for row in range(self.lines.rowCount()):
+        for row in range(self.line_count):
             container = self.lines.cellWidget(row, 0)
             account = container.findChild(SearchCombo, "account")
             party = container.findChild(SearchCombo, "party")
@@ -381,7 +581,7 @@ class JournalWidget(QWidget):
             party_enabled.setChecked(False)
             for col in (1, 2, 3):
                 self.lines.setItem(row, col, QTableWidgetItem(""))
-        for row, line in enumerate(lines[:self.lines.rowCount()]):
+        for row, line in enumerate(lines[:self.line_count]):
             container = self.lines.cellWidget(row, 0)
             account = container.findChild(SearchCombo, "account")
             party = container.findChild(SearchCombo, "party")
@@ -392,8 +592,15 @@ class JournalWidget(QWidget):
             party_enabled.setChecked(line["party_id"] is not None)
             party.setCurrentIndex(pi if pi >= 0 else 0)
             self.lines.setItem(row, 1, QTableWidgetItem(line["description"] or ""))
-            self.lines.setItem(row, 2, QTableWidgetItem(str(line["debit_paisa"] or "")))
-            self.lines.setItem(row, 3, QTableWidgetItem(str(line["credit_paisa"] or "")))
+            debit = paisa_to_rupees(line["debit_paisa"])
+            credit = paisa_to_rupees(line["credit_paisa"])
+            debit_item = QTableWidgetItem(f"Rs. {debit}" if debit else "")
+            credit_item = QTableWidgetItem(f"Rs. {credit}" if credit else "")
+            debit_item.setTextAlignment(right_center_alignment())
+            credit_item.setTextAlignment(right_center_alignment())
+            self.lines.setItem(row, 2, debit_item)
+            self.lines.setItem(row, 3, credit_item)
+        self.update_totals()
 
 
 class PartyHistoryWidget(QWidget):
@@ -402,10 +609,18 @@ class PartyHistoryWidget(QWidget):
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
         self.party = QComboBox()
+        self.start_date = QLineEdit()
+        self.start_date.setPlaceholderText("YYYY-MM-DD")
+        self.end_date = QLineEdit()
+        self.end_date.setPlaceholderText("YYYY-MM-DD")
         refresh = QPushButton("Show transactions")
         refresh.clicked.connect(self.refresh)
         controls.addWidget(QLabel("Party"))
         controls.addWidget(self.party)
+        controls.addWidget(QLabel("From"))
+        controls.addWidget(self.start_date)
+        controls.addWidget(QLabel("To"))
+        controls.addWidget(self.end_date)
         controls.addWidget(refresh)
         layout.addLayout(controls)
         self.table = QTableWidget()
@@ -425,7 +640,11 @@ class PartyHistoryWidget(QWidget):
     def refresh(self):
         if self.party.count() == 0:
             return
-        rows = get_party_transactions(self.party.currentData())
+        rows = get_party_transactions(
+            self.party.currentData(),
+            self.start_date.text().strip() or None,
+            self.end_date.text().strip() or None,
+        )
         for row in rows:
             row["debit"] = row["debit_paisa"] / 100
             row["credit"] = row["credit_paisa"] / 100
@@ -448,16 +667,8 @@ class DraftsWidget(QWidget):
         buttons = QHBoxLayout()
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self.refresh)
-        edit = QPushButton("Edit")
-        edit.clicked.connect(self.edit)
-        post = QPushButton("Post")
-        post.clicked.connect(self.post)
-        delete = QPushButton("Delete")
-        delete.clicked.connect(self.delete)
         buttons.addWidget(refresh)
-        buttons.addWidget(edit)
-        buttons.addWidget(post)
-        buttons.addWidget(delete)
+        buttons.addStretch()
         layout.addLayout(buttons)
         CHANGES.drafts_changed.connect(self.refresh)
         self.refresh()
@@ -471,21 +682,46 @@ class DraftsWidget(QWidget):
         return int(id_item.text()) if id_item else None
 
     def refresh(self):
-        fill_table(self.table, list_draft_entries(), [
+        rows = list_draft_entries()
+        fill_table(self.table, rows, [
             ("ID", "entry_id"), ("Voucher", "voucher_number"), ("Date", "entry_date"),
-            ("Narration", "narration"), ("Debit paisa", "debit_paisa"),
-            ("Credit paisa", "credit_paisa"),
+            ("Narration", "narration"), ("Debit", "debit_paisa"),
+            ("Credit", "credit_paisa"),
         ])
+        self.table.setColumnCount(7)
+        self.table.setHorizontalHeaderLabels(["ID", "Voucher", "Date", "Narration", "Debit (Rs.)", "Credit (Rs.)", "Actions"])
+        for row, draft in enumerate(rows):
+            debit_item = self.table.item(row, 4)
+            credit_item = self.table.item(row, 5)
+            if debit_item:
+                debit_item.setText(f"Rs. {paisa_to_rupees(draft['debit_paisa'])}")
+                debit_item.setTextAlignment(right_center_alignment())
+            if credit_item:
+                credit_item.setText(f"Rs. {paisa_to_rupees(draft['credit_paisa'])}")
+                credit_item.setTextAlignment(right_center_alignment())
 
-    def edit(self):
-        entry_id = self.selected_id()
-        if entry_id and self.edit_requested:
+            actions = QWidget()
+            action_layout = QHBoxLayout(actions)
+            action_layout.setContentsMargins(2, 2, 2, 2)
+            edit = QPushButton("Edit")
+            edit.setToolTip("Edit draft")
+            edit.clicked.connect(lambda _checked=False, entry_id=draft["entry_id"]: self.edit_id(entry_id))
+            post = QPushButton("Post")
+            post.setToolTip("Post draft")
+            post.clicked.connect(lambda _checked=False, entry_id=draft["entry_id"]: self.post_id(entry_id))
+            delete = QPushButton("Delete")
+            delete.setToolTip("Delete draft")
+            delete.clicked.connect(lambda _checked=False, entry_id=draft["entry_id"]: self.delete_id(entry_id))
+            action_layout.addWidget(edit)
+            action_layout.addWidget(post)
+            action_layout.addWidget(delete)
+            self.table.setCellWidget(row, 6, actions)
+
+    def edit_id(self, entry_id):
+        if self.edit_requested:
             self.edit_requested(entry_id)
 
-    def post(self):
-        entry_id = self.selected_id()
-        if not entry_id:
-            return
+    def post_id(self, entry_id):
         try:
             post_journal_entry(entry_id)
         except Exception as exc:
@@ -494,10 +730,7 @@ class DraftsWidget(QWidget):
         CHANGES.drafts_changed.emit()
         QMessageBox.information(self, "Journal", "Draft posted.")
 
-    def delete(self):
-        entry_id = self.selected_id()
-        if not entry_id:
-            return
+    def delete_id(self, entry_id):
         if QMessageBox.question(self, "Delete draft", "Delete this draft entry?") != QMessageBox.Yes:
             return
         try:
@@ -659,16 +892,19 @@ class MainWindow(QMainWindow):
         CHANGES.accounts_changed.connect(journal.refresh_selectors)
         self.setCentralWidget(root)
         self.setStyleSheet("""
-            QWidget { background: #f7f8fa; color: #172033; font-size: 13px; }
+            QWidget { background: #f4f7fb; color: #172033; font-size: 13px; }
             QListWidget#navigation { background: #172033; color: #dce5f2; border: none; padding-top: 12px; }
             QListWidget#navigation::item { padding: 11px 14px; border-radius: 6px; margin: 2px 8px; }
-            QListWidget#navigation::item:selected { background: #315b9a; color: white; }
-            QLineEdit, QComboBox { background: white; border: 1px solid #cbd3df; border-radius: 5px; padding: 5px 7px; min-height: 22px; }
-            QTableWidget { background: white; border: 1px solid #dce1e8; gridline-color: #e8ebf0; alternate-background-color: #fafbfc; }
-            QHeaderView::section { background: #eef1f5; border: none; border-bottom: 1px solid #d3d9e2; padding: 7px; font-weight: 600; }
-            QPushButton { background: white; border: 1px solid #c5cdda; border-radius: 5px; padding: 7px 12px; }
-            QPushButton:hover { background: #eef3fb; border-color: #315b9a; }
+            QListWidget#navigation::item:selected { background: #2f6fbb; color: white; }
+            QLineEdit, QComboBox { background: #ffffff; border: 1px solid #c8d3e1; border-radius: 5px; padding: 5px 7px; min-height: 22px; selection-background-color: #bdd7f5; }
+            QLineEdit:focus, QComboBox:focus { border: 2px solid #2f6fbb; }
+            QTableWidget { background: white; border: 1px solid #d8e0ea; gridline-color: #e7ecf3; alternate-background-color: #f9fbfe; }
+            QHeaderView::section { background: #eaf0f7; border: none; border-bottom: 1px solid #cbd6e4; padding: 7px; font-weight: 600; color: #253450; }
+            QPushButton { background: #ffffff; border: 1px solid #bdcadb; border-radius: 5px; padding: 7px 12px; color: #24324a; }
+            QPushButton:hover { background: #eaf3ff; border-color: #2f6fbb; }
+            QPushButton:pressed { background: #dceaff; }
             QCheckBox { spacing: 6px; }
+            QLabel { background: transparent; }
         """)
 
 
