@@ -42,7 +42,36 @@ def list_parties(db_path=None):
         conn.close()
 
 
-def get_party_transactions(party_id, start_date=None, end_date=None, db_path=None):
+def update_party(party_id, party_name, party_type, party_code=None, phone=None,
+                 email=None, address=None, is_active=1, roles=None, db_path=None):
+    if party_type not in ("INDIVIDUAL", "ORGANIZATION"):
+        raise ValueError("party_type must be INDIVIDUAL or ORGANIZATION.")
+
+    conn = get_connection(db_path) if db_path else get_connection()
+    try:
+        with conn:
+            cursor = conn.execute("""
+                UPDATE parties
+                SET party_code=?, party_name=?, party_type=?, phone=?, email=?,
+                    address=?, is_active=?
+                WHERE party_id=?
+            """, (party_code, party_name, party_type, phone, email, address,
+                  is_active, party_id))
+            if cursor.rowcount != 1:
+                raise ValueError("Party does not exist.")
+            conn.execute("DELETE FROM party_roles WHERE party_id=?", (party_id,))
+            for role in roles or []:
+                if role not in ("CUSTOMER", "SUPPLIER", "EMPLOYEE", "OTHER"):
+                    raise ValueError(f"Invalid party role: {role}")
+                conn.execute(
+                    "INSERT OR IGNORE INTO party_roles (party_id, role_type) VALUES (?, ?)",
+                    (party_id, role),
+                )
+    finally:
+        conn.close()
+
+
+def get_party_transactions(party_id, start_date=None, end_date=None, account_id=None, db_path=None):
     clauses = ["je.status = 'POSTED'", "l.party_id = ?"]
     params = [party_id]
     if start_date:
@@ -51,12 +80,15 @@ def get_party_transactions(party_id, start_date=None, end_date=None, db_path=Non
     if end_date:
         clauses.append("je.entry_date <= ?")
         params.append(end_date)
+    if account_id:
+        clauses.append("l.account_id = ?")
+        params.append(account_id)
 
     conn = get_connection(db_path) if db_path else get_connection()
     try:
         rows = conn.execute(f"""
             SELECT je.entry_date, je.voucher_number, je.narration,
-                   a.account_code, a.account_name, l.description,
+                   a.account_id, a.account_code, a.account_name, l.description,
                    l.debit_paisa, l.credit_paisa
             FROM journal_entry_lines l
             JOIN journal_entries je ON je.entry_id = l.entry_id

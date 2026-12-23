@@ -18,10 +18,12 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Searchable account selectors
 - [x] Party create/list/roles
 - [x] Party transaction history
+- [x] Party edit/details
+- [x] Party-to-account and account-to-party navigation
+- [ ] Party identifications edit UI
 - [ ] Full account archive/deactivate workflow
 - [ ] Account hierarchy cycle enforcement at database boundary
-- [ ] Party edit/archive
-- [ ] Party identifications UI
+- [ ] Party archive
 - [ ] Party subledger/control-account configuration
 
 ## Journals
@@ -31,7 +33,11 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Draft post
 - [x] Draft list/edit/delete
 - [x] Unified journal particulars area with account and optional party search
+- [x] Unified account/party particulars resolver
+- [x] Settings/fiscal-period UI
+- [x] Inline validation/error presentation
 - [ ] Voucher numbering
+- [x] Automatic type/year voucher numbering when voucher is blank or "-"; manual vouchers remain supported
 - [ ] Journal reversals/corrections
 - [ ] Journal templates
 
@@ -39,6 +45,18 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 
 - [x] Trial balance
 - [x] Account/general ledger display
+- [x] Ledger party links to Party History
+- [x] Party History account links to Ledger
+- [x] Trial Balance account drill-down
+- [x] Journal Register
+- [x] Cash/Bank Book
+- [x] Accounts Receivable / Accounts Payable summaries
+- [x] Profit and Loss
+- [x] Balance Sheet
+- [x] Document/party aging foundation
+- [ ] Invoice allocation workflow
+- [ ] Cash flow
+- [ ] Cash-flow mapping groundwork
 - [ ] General ledger filters/report formatting
 - [x] CSV export
 - [x] JSON export
@@ -55,8 +73,11 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Ledger tab
 - [x] Party History tab
 - [x] Trial Balance tab
-- [ ] Settings/fiscal-period UI
-- [ ] Consistent validation/error presentation
+- [x] Settings/fiscal-period tab
+- [x] Journal Register tab
+- [x] Cash/Bank tab
+- [x] Consistent journal/settings inline validation/error presentation
+- [ ] Consistent validation across remaining screens
 
 ## CLI
 
@@ -69,7 +90,13 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 ## Testing and operations
 
 - [x] Basic journal and MVP service tests
+- [x] Particulars resolver tests
+- [x] Journal UI lifecycle tests
+- [x] Voucher numbering tests
+- [x] Trial balance and ledger report tests
+- [ ] Additional report and navigation tests
 - [ ] Broad GUI/service test coverage
+- [ ] pytest-qt rapid navigation/row lifecycle regressions
 - [ ] Backup/restore
 - [ ] Packaging/distribution
 - [ ] User documentation

@@ -16,18 +16,27 @@ from database.seed import seed_database
 from reports.exports import export_csv, export_json, export_xlsx
 from reports.ledger import get_account_ledger
 from reports.trial_balance import get_trial_balance
+from reports.financial_statements import (
+    get_balance_sheet, get_party_subledger_summary, get_profit_and_loss,
+)
+from reports.aging import get_document_aging
 from services.account_service import create_account, list_accounts, update_account
 from services.journal_service import (
     create_journal_entry, delete_draft_entry, get_draft_entry,
-    list_draft_entries, post_journal_entry, update_draft_entry,
+    list_draft_entries, post_journal_entry, update_draft_entry, next_voucher_number,
 )
-from services.party_service import create_party, get_party_transactions, list_parties
+from services.party_service import (
+    create_party, get_party_transactions, list_parties, update_party,
+)
+from services.particulars_service import resolve_party_control, search_particulars
 
 
 class DataChanges(QObject):
     accounts_changed = Signal()
     parties_changed = Signal()
     drafts_changed = Signal()
+    open_party_history = Signal(int, object)
+    open_account_ledger = Signal(int, object)
 
 
 CHANGES = DataChanges()
@@ -60,8 +69,10 @@ def rupees_to_paisa(text):
 
 
 def paisa_to_rupees(paisa):
-    if not paisa:
+    if paisa is None or paisa == "":
         return ""
+    if int(paisa) == 0:
+        return "0.00"
     return f"{Decimal(int(paisa)) / 100:.2f}"
 
 
@@ -109,11 +120,11 @@ class AccountsWidget(QWidget):
         layout.addLayout(form)
 
         buttons = QHBoxLayout()
-        save = QPushButton("Save")
-        save.clicked.connect(self.save)
+        self.save_button = QPushButton("Add account")
+        self.save_button.clicked.connect(self.save)
         clear = QPushButton("Clear")
         clear.clicked.connect(self.clear_form)
-        buttons.addWidget(save)
+        buttons.addWidget(self.save_button)
         buttons.addWidget(clear)
         layout.addLayout(buttons)
 
@@ -146,6 +157,7 @@ class AccountsWidget(QWidget):
         self.description.clear()
         self.active.setChecked(True)
         self.postable.setChecked(True)
+        self.save_button.setText("Add account")
 
     def load_selected(self):
         items = self.table.selectedItems()
@@ -165,6 +177,7 @@ class AccountsWidget(QWidget):
         self.postable.setChecked(bool(account["is_postable"]))
         index = self.parent.findData(account["parent_account_id"])
         self.parent.setCurrentIndex(index if index >= 0 else 0)
+        self.save_button.setText("Update account")
 
     def save(self):
         try:
@@ -192,38 +205,96 @@ class PartiesWidget(QWidget):
         super().__init__()
         layout = QVBoxLayout(self)
         form = QFormLayout()
+        self.party_id = None
         self.name = QLineEdit()
         self.code = QLineEdit()
         self.party_type = QComboBox()
         self.party_type.addItems(["ORGANIZATION", "INDIVIDUAL"])
         self.role = QComboBox()
         self.role.addItems(["CUSTOMER", "SUPPLIER", "EMPLOYEE", "OTHER"])
+        self.phone = QLineEdit()
+        self.email = QLineEdit()
+        self.address = QLineEdit()
+        self.active = QCheckBox("Active")
+        self.active.setChecked(True)
         form.addRow("Name", self.name)
         form.addRow("Code", self.code)
         form.addRow("Party type", self.party_type)
         form.addRow("Role", self.role)
+        form.addRow("Phone", self.phone)
+        form.addRow("Email", self.email)
+        form.addRow("Address", self.address)
+        form.addRow(self.active)
         layout.addLayout(form)
-        add_button = QPushButton("Add party")
-        add_button.clicked.connect(self.add_party)
-        layout.addWidget(add_button)
+        buttons = QHBoxLayout()
+        self.save_button = QPushButton("Add party")
+        self.save_button.clicked.connect(self.save_party)
+        clear = QPushButton("Clear")
+        clear.clicked.connect(self.clear_form)
+        buttons.addWidget(self.save_button)
+        buttons.addWidget(clear)
+        layout.addLayout(buttons)
         self.table = QTableWidget()
+        self.table.itemSelectionChanged.connect(self.load_selected)
         layout.addWidget(self.table)
         self.refresh()
 
-    def add_party(self):
+    def clear_form(self):
+        self.party_id = None
+        self.name.clear()
+        self.code.clear()
+        self.phone.clear()
+        self.email.clear()
+        self.address.clear()
+        self.active.setChecked(True)
+        self.save_button.setText("Add party")
+
+    def load_selected(self):
+        items = self.table.selectedItems()
+        if not items:
+            return
+        row = items[0].row()
+        parties = list_parties()
+        if row >= len(parties):
+            return
+        party = parties[row]
+        self.party_id = party["party_id"]
+        self.name.setText(party["party_name"] or "")
+        self.code.setText(party["party_code"] or "")
+        self.party_type.setCurrentText(party["party_type"])
+        self.phone.setText(party["phone"] or "")
+        self.email.setText(party["email"] or "")
+        self.address.setText(party["address"] or "")
+        self.active.setChecked(bool(party["is_active"]))
+        roles = [role for role in (party["roles"] or "").split(", ") if role]
+        if roles:
+            self.role.setCurrentText(roles[0])
+        self.save_button.setText("Update party")
+
+    def save_party(self):
         if not self.name.text().strip():
             QMessageBox.warning(self, "Validation", "Party name is required.")
             return
         try:
-            create_party(
+            args = (
                 self.name.text().strip(), self.party_type.currentText(),
-                self.code.text().strip() or None, roles=[self.role.currentText()],
+                self.code.text().strip() or None,
+                self.phone.text().strip() or None,
+                self.email.text().strip() or None,
+                self.address.text().strip() or None,
+                [self.role.currentText()],
             )
+            if self.party_id:
+                update_party(
+                    self.party_id, args[0], args[1], args[2], args[3], args[4],
+                    args[5], int(self.active.isChecked()), args[6],
+                )
+            else:
+                create_party(*args)
         except Exception as exc:
             QMessageBox.critical(self, "Error", str(exc))
             return
-        self.name.clear()
-        self.code.clear()
+        self.clear_form()
         self.refresh()
         CHANGES.parties_changed.emit()
 
@@ -241,6 +312,11 @@ class JournalWidget(QWidget):
         self.formatting_amount = False
         layout = QVBoxLayout(self)
         self.voucher = QLineEdit()
+        suggest_voucher = QPushButton("Suggest")
+        suggest_voucher.clicked.connect(self.suggest_voucher)
+        voucher_row = QHBoxLayout()
+        voucher_row.addWidget(self.voucher)
+        voucher_row.addWidget(suggest_voucher)
         self.date = QLineEdit(date.today().isoformat())
         self.date.setPlaceholderText("YYYY-MM-DD")
         self.date.setToolTip("Enter date as YYYY-MM-DD")
@@ -252,11 +328,14 @@ class JournalWidget(QWidget):
         self.narration = QLineEdit()
         self.reference = QLineEdit()
         form = QFormLayout()
-        form.addRow("Voucher", self.voucher)
+        form.addRow("Voucher", voucher_row)
         form.addRow("Date (YYYY-MM-DD)", date_row)
         form.addRow("Narration", self.narration)
         form.addRow("Reference", self.reference)
         layout.addLayout(form)
+        self.validation_message = QLabel("")
+        self.validation_message.setWordWrap(True)
+        layout.addWidget(self.validation_message)
 
         self.lines = QTableWidget(3, 5)
         self.lines.setHorizontalHeaderLabels(["Particulars", "Description", "Debit (Rs.)", "Credit (Rs.)", ""])
@@ -269,8 +348,21 @@ class JournalWidget(QWidget):
         self.lines.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         layout.addWidget(self.lines)
         self.line_count = 2
-        self.sync_line_rows()
+        self.line_states = [{}, {}]
         self.lines.itemChanged.connect(self.amount_item_changed)
+
+        footer = QHBoxLayout()
+        footer.addWidget(QLabel("TOTAL"))
+        footer.addStretch()
+        footer.addWidget(QLabel("Debit"))
+        self.footer_debit = QLabel("Rs. 0.00")
+        self.footer_debit.setMinimumWidth(115)
+        footer.addWidget(self.footer_debit)
+        footer.addWidget(QLabel("Credit"))
+        self.footer_credit = QLabel("Rs. 0.00")
+        self.footer_credit.setMinimumWidth(115)
+        footer.addWidget(self.footer_credit)
+        layout.addLayout(footer)
 
         add_row = QPushButton("Add line")
         add_row.clicked.connect(self.add_line)
@@ -298,22 +390,67 @@ class JournalWidget(QWidget):
         CHANGES.accounts_changed.connect(self.refresh_selectors)
         CHANGES.parties_changed.connect(self.refresh_selectors)
         CHANGES.drafts_changed.connect(lambda: None)
+        self.sync_line_rows()
         self.refresh_selectors()
+        self.update_totals()
+
+    def suggest_voucher(self):
+        try:
+            with get_connection() as conn:
+                entry_type = conn.execute(
+                    "SELECT entry_type_id FROM journal_entry_types WHERE type_name='Journal Voucher'"
+                ).fetchone()
+            if entry_type:
+                self.voucher.setText(next_voucher_number(
+                    entry_type["entry_type_id"], self.date.text().strip()
+                ))
+        except Exception as exc:
+            self.validation_message.setText(str(exc))
+            self.validation_message.setStyleSheet("color: #b42318;")
 
     def sync_line_rows(self):
         self.lines.clearSpans()
-        self.lines.setRowCount(self.line_count + 1)
+        self.lines.setRowCount(self.line_count)
         for row in range(self.line_count):
             self.lines.setRowHeight(row, 72)
-        # Keep the totals row separate from journal lines and span only its
-        # particulars/description area.
-        self.lines.setSpan(self.line_count, 0, 1, 2)
-        total = QTableWidgetItem("TOTAL")
-        total.setTextAlignment(right_center_alignment())
-        self.lines.setItem(self.line_count, 0, total)
-        self.lines.setItem(self.line_count, 2, QTableWidgetItem(""))
-        self.lines.setItem(self.line_count, 3, QTableWidgetItem(""))
-        self.lines.setItem(self.line_count, 4, QTableWidgetItem(""))
+
+    def capture_line_states(self):
+        states = []
+        for row in range(self.line_count):
+            container = self.lines.cellWidget(row, 0)
+            particular = container.findChild(SearchCombo, "particular") if container else None
+            selected = particular.currentData() if particular else None
+            states.append({
+                "particular": selected,
+                "description": self.lines.item(row, 1).text() if self.lines.item(row, 1) else "",
+                "debit": self.lines.item(row, 2).text() if self.lines.item(row, 2) else "",
+                "credit": self.lines.item(row, 3).text() if self.lines.item(row, 3) else "",
+            })
+        return states
+
+    def rebuild_lines(self, states):
+        self.line_states = [dict(state) for state in states]
+        self.line_count = len(self.line_states)
+        self.sync_line_rows()
+        self.refresh_selectors()
+        for row, state in enumerate(self.line_states):
+            container = self.lines.cellWidget(row, 0)
+            if container:
+                particular = container.findChild(SearchCombo, "particular")
+                desired = state.get("particular")
+                if desired:
+                    for index in range(particular.count()):
+                        if particular.itemData(index) == desired:
+                            particular.setCurrentIndex(index)
+                            break
+            self.lines.setItem(row, 1, QTableWidgetItem(state.get("description", "")))
+            debit = QTableWidgetItem(state.get("debit", ""))
+            credit = QTableWidgetItem(state.get("credit", ""))
+            debit.setTextAlignment(right_center_alignment())
+            credit.setTextAlignment(right_center_alignment())
+            self.lines.setItem(row, 2, debit)
+            self.lines.setItem(row, 3, credit)
+        self.update_totals()
 
     def column_span(self, row, column):
         for r in range(self.lines.rowCount()):
@@ -324,55 +461,20 @@ class JournalWidget(QWidget):
         return 1
 
     def add_line(self):
-        self.line_count += 1
-        self.sync_line_rows()
-        self.refresh_selectors()
+        states = self.capture_line_states()
+        states.append({})
+        self.rebuild_lines(states)
 
     def remove_line(self, row):
         if self.line_count <= 2:
             QMessageBox.information(self, "Journal", "At least two journal lines are required.")
             return
-        saved = []
-        for source_row in range(self.line_count):
-            if source_row == row:
-                continue
-            container = self.lines.cellWidget(source_row, 0)
-            account = container.findChild(SearchCombo, "account") if container else None
-            party = container.findChild(SearchCombo, "party") if container else None
-            party_enabled = container.findChild(QCheckBox, "party_enabled") if container else None
-            saved.append({
-                "account_id": account.currentData() if account else None,
-                "party_id": party.currentData() if party else None,
-                "party_enabled": party_enabled.isChecked() if party_enabled else False,
-                "description": self.lines.item(source_row, 1).text() if self.lines.item(source_row, 1) else "",
-                "debit": self.lines.item(source_row, 2).text() if self.lines.item(source_row, 2) else "",
-                "credit": self.lines.item(source_row, 3).text() if self.lines.item(source_row, 3) else "",
-            })
-        self.line_count = len(saved)
-        self.sync_line_rows()
-        self.refresh_selectors()
-        for target_row, values in enumerate(saved):
-            container = self.lines.cellWidget(target_row, 0)
-            if container:
-                account = container.findChild(SearchCombo, "account")
-                party = container.findChild(SearchCombo, "party")
-                party_enabled = container.findChild(QCheckBox, "party_enabled")
-                account_index = account.findData(values["account_id"])
-                account.setCurrentIndex(account_index if account_index >= 0 else -1)
-                party_enabled.setChecked(values["party_enabled"])
-                party_index = party.findData(values["party_id"])
-                party.setCurrentIndex(party_index if party_index >= 0 else 0)
-            self.lines.setItem(target_row, 1, QTableWidgetItem(values["description"]))
-            debit_item = QTableWidgetItem(values["debit"])
-            credit_item = QTableWidgetItem(values["credit"])
-            debit_item.setTextAlignment(right_center_alignment())
-            credit_item.setTextAlignment(right_center_alignment())
-            self.lines.setItem(target_row, 2, debit_item)
-            self.lines.setItem(target_row, 3, credit_item)
-        self.update_totals()
+        states = self.capture_line_states()
+        states.pop(row)
+        self.rebuild_lines(states)
 
     def amount_item_changed(self, item):
-        if self.formatting_amount or item.column() not in (2, 3) or item.row() == self.line_count:
+        if self.formatting_amount or item.column() not in (2, 3) or item.row() >= self.line_count:
             return
         text = item.text().strip()
         if not text:
@@ -414,18 +516,10 @@ class JournalWidget(QWidget):
             self.balance_status.setText("Balanced")
         else:
             self.balance_status.setText(f"Unbalanced by Rs. {paisa_to_rupees(abs(debit - credit))}")
-        self.lines.blockSignals(True)
-        self.lines.setItem(self.line_count, 2, QTableWidgetItem(f"Rs. {paisa_to_rupees(debit)}"))
-        self.lines.setItem(self.line_count, 3, QTableWidgetItem(f"Rs. {paisa_to_rupees(credit)}"))
-        for col in (2, 3):
-            item = self.lines.item(self.line_count, col)
-            if item:
-                item.setTextAlignment(right_center_alignment())
-        self.lines.blockSignals(False)
+        self.footer_debit.setText(f"Rs. {paisa_to_rupees(debit)}")
+        self.footer_credit.setText(f"Rs. {paisa_to_rupees(credit)}")
 
     def refresh_selectors(self):
-        accounts = list_accounts()
-        parties = list_parties()
         for row in range(self.line_count):
             remove = QPushButton("×")
             remove.setToolTip("Remove this line")
@@ -434,45 +528,25 @@ class JournalWidget(QWidget):
             self.lines.setCellWidget(row, 4, remove)
             if self.lines.cellWidget(row, 0):
                 container = self.lines.cellWidget(row, 0)
-                account = container.findChild(SearchCombo, "account")
-                party = container.findChild(SearchCombo, "party")
-                party_enabled = container.findChild(QCheckBox, "party_enabled")
+                particular = container.findChild(SearchCombo, "particular")
             else:
                 container = QWidget()
                 container_layout = QVBoxLayout(container)
                 container_layout.setContentsMargins(2, 2, 2, 2)
-                account = SearchCombo()
-                account.setObjectName("account")
-                account.setMinimumWidth(300)
-                party_enabled = QCheckBox("Party")
-                party_enabled.setObjectName("party_enabled")
-                party = SearchCombo(include_none=True)
-                party.setObjectName("party")
-                container_layout.addWidget(account)
-                container_layout.addWidget(party_enabled)
-                container_layout.addWidget(party)
-                party_enabled.toggled.connect(party.setVisible)
-                party.setVisible(party_enabled.isChecked())
+                particular = SearchCombo()
+                particular.setObjectName("particular")
+                particular.setMinimumWidth(340)
+                container_layout.addWidget(particular)
                 self.lines.setCellWidget(row, 0, container)
-
-            account_id = account.currentData()
-            party_id = party.currentData()
-            account.clear()
-            for item in accounts:
-                if item["is_postable"] and item["is_active"]:
-                    account.addItem(f"{item['account_name']} ({item['account_code']})", item["account_id"])
-            party.clear()
-            party.addItem("", None)
-            for item in parties:
-                if item["is_active"]:
-                    party.addItem(f"{item['party_name']} ({item['party_code'] or '-'})", item["party_id"])
-            ai = account.findData(account_id)
-            if ai >= 0:
-                account.setCurrentIndex(ai)
-            party.setVisible(party_enabled.isChecked())
-            pi = party.findData(party_id)
-            if pi >= 0:
-                party.setCurrentIndex(pi)
+            selected = particular.currentData()
+            particular.clear()
+            for item in search_particulars():
+                particular.addItem(item["label"], item)
+            if selected:
+                for index in range(particular.count()):
+                    if particular.itemData(index) == selected:
+                        particular.setCurrentIndex(index)
+                        break
 
     def clear(self):
         self.editing_entry_id = None
@@ -482,18 +556,7 @@ class JournalWidget(QWidget):
         self.reference.clear()
         self.voucher.setEnabled(True)
         self.save_draft.setText("Save draft")
-        self.line_count = 2
-        self.sync_line_rows()
-        self.refresh_selectors()
-        for row in range(self.line_count):
-            container = self.lines.cellWidget(row, 0)
-            if container:
-                container.findChild(SearchCombo, "account").setCurrentIndex(-1)
-                container.findChild(SearchCombo, "party").setCurrentIndex(0)
-                container.findChild(QCheckBox, "party_enabled").setChecked(False)
-            for col in (1, 2, 3):
-                self.lines.setItem(row, col, QTableWidgetItem(""))
-        self.update_totals()
+        self.rebuild_lines([{}, {}])
 
     def collect_lines(self):
         lines = []
@@ -501,18 +564,26 @@ class JournalWidget(QWidget):
             container = self.lines.cellWidget(row, 0)
             if not container:
                 continue
-            account = container.findChild(SearchCombo, "account")
-            party = container.findChild(SearchCombo, "party")
-            party_enabled = container.findChild(QCheckBox, "party_enabled")
-            account_id = account.currentData()
-            if account_id is None:
+            particular = container.findChild(SearchCombo, "particular")
+            selected = particular.currentData()
+            if not selected:
                 continue
+            if selected["kind"] == "account":
+                account_id = selected["account_id"]
+                party_id = None
+            else:
+                roles = selected.get("roles", [])
+                if len(roles) != 1:
+                    raise ValueError("Choose a party role mapping for this particular.")
+                resolved = resolve_party_control(selected["party_id"], roles[0])
+                account_id = resolved["account_id"]
+                party_id = resolved["party_id"]
             def text(col):
                 item = self.lines.item(row, col)
                 return item.text().strip() if item else ""
             lines.append({
                 "account_id": account_id,
-                "party_id": party.currentData() if party_enabled.isChecked() else None,
+                "party_id": party_id,
                 "description": text(1) or None,
                 "debit_paisa": rupees_to_paisa(text(2)),
                 "credit_paisa": rupees_to_paisa(text(3)),
@@ -549,11 +620,13 @@ class JournalWidget(QWidget):
                     self.reference.text().strip() or None,
                 )
         except Exception as exc:
-            QMessageBox.critical(self, "Error", str(exc))
+            self.validation_message.setText(str(exc))
+            self.validation_message.setStyleSheet("color: #b42318;")
             return
+        self.validation_message.setText("Draft saved.")
+        self.validation_message.setStyleSheet("color: #067647;")
         CHANGES.drafts_changed.emit()
         self.clear()
-        QMessageBox.information(self, "Journal", "Draft saved.")
 
     def load_draft(self, entry_id):
         try:
@@ -573,24 +646,21 @@ class JournalWidget(QWidget):
         self.refresh_selectors()
         for row in range(self.line_count):
             container = self.lines.cellWidget(row, 0)
-            account = container.findChild(SearchCombo, "account")
-            party = container.findChild(SearchCombo, "party")
-            party_enabled = container.findChild(QCheckBox, "party_enabled")
-            account.setCurrentIndex(-1)
-            party.setCurrentIndex(0)
-            party_enabled.setChecked(False)
+            particular = container.findChild(SearchCombo, "particular")
+            particular.setCurrentIndex(-1)
             for col in (1, 2, 3):
                 self.lines.setItem(row, col, QTableWidgetItem(""))
         for row, line in enumerate(lines[:self.line_count]):
             container = self.lines.cellWidget(row, 0)
-            account = container.findChild(SearchCombo, "account")
-            party = container.findChild(SearchCombo, "party")
-            party_enabled = container.findChild(QCheckBox, "party_enabled")
-            ai = account.findData(line["account_id"])
-            pi = party.findData(line["party_id"])
-            account.setCurrentIndex(ai)
-            party_enabled.setChecked(line["party_id"] is not None)
-            party.setCurrentIndex(pi if pi >= 0 else 0)
+            particular = container.findChild(SearchCombo, "particular")
+            for index in range(particular.count()):
+                item = particular.itemData(index)
+                if item and item["kind"] == "party" and item["party_id"] == line["party_id"]:
+                    particular.setCurrentIndex(index)
+                    break
+                if item and item["kind"] == "account" and item["account_id"] == line["account_id"]:
+                    particular.setCurrentIndex(index)
+                    break
             self.lines.setItem(row, 1, QTableWidgetItem(line["description"] or ""))
             debit = paisa_to_rupees(line["debit_paisa"])
             credit = paisa_to_rupees(line["credit_paisa"])
@@ -628,6 +698,18 @@ class PartyHistoryWidget(QWidget):
         CHANGES.parties_changed.connect(self.load_parties)
         self.load_parties()
 
+    def navigate(self, party_id, context=None):
+        context = context or {}
+        index = self.party.findData(party_id)
+        if index >= 0:
+            self.party.setCurrentIndex(index)
+        if context.get("start_date"):
+            self.start_date.setText(context["start_date"])
+        if context.get("end_date"):
+            self.end_date.setText(context["end_date"])
+        self.navigate_account_id = context.get("account_id")
+        self.refresh()
+
     def load_parties(self):
         current = self.party.currentData()
         self.party.clear()
@@ -644,6 +726,7 @@ class PartyHistoryWidget(QWidget):
             self.party.currentData(),
             self.start_date.text().strip() or None,
             self.end_date.text().strip() or None,
+            getattr(self, "navigate_account_id", None),
         )
         for row in rows:
             row["debit"] = row["debit_paisa"] / 100
@@ -653,6 +736,16 @@ class PartyHistoryWidget(QWidget):
             ("Date", "entry_date"), ("Voucher", "voucher_number"), ("Account", "account_name"),
             ("Debit", "debit"), ("Credit", "credit"), ("Running", "running"),
         ])
+        for row_index, item in enumerate(rows):
+            if not item.get("account_id"):
+                continue
+            button = QPushButton(item["account_name"])
+            button.setToolTip("Open account ledger")
+            button.clicked.connect(
+                lambda _checked=False, account_id=item["account_id"]:
+                CHANGES.open_account_ledger.emit(account_id, {})
+            )
+            self.table.setCellWidget(row_index, 2, button)
 
 
 class DraftsWidget(QWidget):
@@ -741,6 +834,108 @@ class DraftsWidget(QWidget):
         CHANGES.drafts_changed.emit()
 
 
+class JournalRegisterWidget(QWidget):
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        self.start_date = QLineEdit()
+        self.start_date.setPlaceholderText("YYYY-MM-DD")
+        self.end_date = QLineEdit()
+        self.end_date.setPlaceholderText("YYYY-MM-DD")
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self.refresh)
+        controls.addWidget(QLabel("From"))
+        controls.addWidget(self.start_date)
+        controls.addWidget(QLabel("To"))
+        controls.addWidget(self.end_date)
+        controls.addWidget(refresh)
+        layout.addLayout(controls)
+        self.table = QTableWidget()
+        layout.addWidget(self.table)
+        self.refresh()
+
+    def refresh(self):
+        clauses = ["je.status='POSTED'"]
+        params = []
+        if self.start_date.text().strip():
+            clauses.append("je.entry_date >= ?")
+            params.append(self.start_date.text().strip())
+        if self.end_date.text().strip():
+            clauses.append("je.entry_date <= ?")
+            params.append(self.end_date.text().strip())
+        with get_connection() as conn:
+            rows = conn.execute(f"""
+                SELECT je.entry_id, je.entry_date, je.voucher_number,
+                       jet.type_name, je.reference_number, je.narration,
+                       COALESCE(SUM(jel.debit_paisa), 0) AS debit_paisa,
+                       COALESCE(SUM(jel.credit_paisa), 0) AS credit_paisa
+                FROM journal_entries je
+                JOIN journal_entry_types jet ON jet.entry_type_id=je.entry_type_id
+                LEFT JOIN journal_entry_lines jel ON jel.entry_id=je.entry_id
+                WHERE {' AND '.join(clauses)}
+                GROUP BY je.entry_id
+                ORDER BY je.entry_date, je.entry_id
+            """, params).fetchall()
+        data = [dict(row) for row in rows]
+        fill_table(self.table, data, [
+            ("ID", "entry_id"), ("Date", "entry_date"), ("Voucher", "voucher_number"),
+            ("Type", "type_name"), ("Reference", "reference_number"), ("Narration", "narration"),
+        ])
+
+
+class CashBankWidget(QWidget):
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        self.account = QComboBox()
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self.refresh)
+        controls.addWidget(QLabel("Cash / Bank account"))
+        controls.addWidget(self.account)
+        controls.addWidget(refresh)
+        layout.addLayout(controls)
+        self.table = QTableWidget()
+        layout.addWidget(self.table)
+        CHANGES.accounts_changed.connect(self.load_accounts)
+        self.load_accounts()
+        self.refresh()
+
+    def load_accounts(self):
+        current = self.account.currentData()
+        self.account.clear()
+        with get_connection() as conn:
+            rows = conn.execute("""
+                SELECT account_id, account_code, account_name
+                FROM accounts
+                WHERE is_active=1 AND is_postable=1
+                  AND (account_code LIKE '1001%' OR account_code LIKE '1002%'
+                       OR LOWER(account_name) LIKE '%cash%'
+                       OR LOWER(account_name) LIKE '%bank%')
+                ORDER BY account_code
+            """).fetchall()
+        for row in rows:
+            self.account.addItem(f"{row['account_name']} ({row['account_code']})", row["account_id"])
+        index = self.account.findData(current)
+        if index >= 0:
+            self.account.setCurrentIndex(index)
+
+    def refresh(self):
+        account_id = self.account.currentData()
+        if not account_id:
+            return
+        rows = get_account_ledger(account_id)
+        for row in rows:
+            row["debit"] = row["debit_paisa"] / 100
+            row["credit"] = row["credit_paisa"] / 100
+            row["running"] = row["running_paisa"] / 100
+        fill_table(self.table, rows, [
+            ("Date", "entry_date"), ("Voucher", "voucher_number"), ("Narration", "narration"),
+            ("Party", "party_name"), ("Debit", "debit"), ("Credit", "credit"), ("Running", "running"),
+        ])
+
+
 class LedgerWidget(QWidget):
     def __init__(self):
         super().__init__()
@@ -763,6 +958,16 @@ class LedgerWidget(QWidget):
         layout.addWidget(self.table)
         CHANGES.accounts_changed.connect(self.load_accounts)
         self.load_accounts()
+
+    def navigate(self, account_id, context=None):
+        context = context or {}
+        index = self.account.findData(account_id)
+        if index >= 0:
+            self.account.setCurrentIndex(index)
+        self.start_date.setText(context.get("start_date", "") or "")
+        self.end_date.setText(context.get("end_date", "") or "")
+        self.navigate_party_id = context.get("party_id")
+        self.refresh()
 
     def load_accounts(self):
         current = self.account.currentData()
@@ -797,6 +1002,24 @@ class LedgerWidget(QWidget):
             ("Description", "description"), ("Debit", "debit"),
             ("Credit", "credit"), ("Running", "running"),
         ])
+        for row_index, item in enumerate(rows):
+            if not item.get("party_id"):
+                continue
+            button = QPushButton(item["party_name"])
+            button.setToolTip("Open party history")
+            button.clicked.connect(
+                lambda _checked=False, party_id=item["party_id"],
+                account_id=self.account.currentData():
+                CHANGES.open_party_history.emit(
+                    party_id,
+                    {
+                        "account_id": account_id,
+                        "start_date": self.start_date.text().strip() or None,
+                        "end_date": self.end_date.text().strip() or None,
+                    },
+                )
+            )
+            self.table.setCellWidget(row_index, 3, button)
 
 
 class TrialBalanceWidget(QWidget):
@@ -826,6 +1049,14 @@ class TrialBalanceWidget(QWidget):
                 ("Debit paisa", "total_debit"), ("Credit paisa", "total_credit"),
                 ("Net", "net_balance"),
             ])
+            for row_index, row in enumerate(self.rows):
+                button = QPushButton(row["account_name"])
+                button.setToolTip("Open account ledger")
+                button.clicked.connect(
+                    lambda _checked=False, account_id=row["account_id"]:
+                    CHANGES.open_account_ledger.emit(account_id, {})
+                )
+                self.table.setCellWidget(row_index, 1, button)
         except Exception as exc:
             QMessageBox.critical(self, "Error", str(exc))
 
@@ -845,6 +1076,235 @@ class TrialBalanceWidget(QWidget):
             export_csv(self.rows, destination)
 
 
+class FinancialStatementsWidget(QWidget):
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        self.start_date = QLineEdit()
+        self.end_date = QLineEdit()
+        self.as_of = QLineEdit(date.today().isoformat())
+        report = QComboBox()
+        report.addItems(["Profit and Loss", "Balance Sheet", "AR Summary", "AP Summary"])
+        refresh = QPushButton("Refresh")
+        controls.addWidget(QLabel("From"))
+        controls.addWidget(self.start_date)
+        controls.addWidget(QLabel("To"))
+        controls.addWidget(self.end_date)
+        controls.addWidget(QLabel("As of"))
+        controls.addWidget(self.as_of)
+        controls.addWidget(report)
+        controls.addWidget(refresh)
+        layout.addLayout(controls)
+        self.report = report
+        refresh.clicked.connect(self.refresh)
+        self.table = QTableWidget()
+        layout.addWidget(self.table)
+        self.refresh()
+
+    def refresh(self):
+        name = self.report.currentText()
+        if name == "Profit and Loss":
+            rows = get_profit_and_loss(
+                self.start_date.text().strip() or None,
+                self.end_date.text().strip() or None,
+            )
+            columns = [
+                ("Code", "account_code"), ("Account", "account_name"), ("Type", "account_type"),
+                ("Debit", "debit_paisa"), ("Credit", "credit_paisa"),
+            ]
+        elif name == "Balance Sheet":
+            rows = get_balance_sheet(self.as_of.text().strip() or None)
+            columns = [
+                ("Code", "account_code"), ("Account", "account_name"), ("Type", "account_type"),
+                ("Debit", "debit_paisa"), ("Credit", "credit_paisa"),
+            ]
+        else:
+            role = "CUSTOMER" if name == "AR Summary" else "SUPPLIER"
+            rows = get_party_subledger_summary(role, self.as_of.text().strip() or None)
+            columns = [
+                ("Code", "party_code"), ("Party", "party_name"), ("Roles", "roles"),
+                ("Debit", "debit_paisa"), ("Credit", "credit_paisa"), ("Net", "net_paisa"),
+            ]
+        fill_table(self.table, rows, columns)
+
+
+class AgingWidget(QWidget):
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        self.as_of = QLineEdit(date.today().isoformat())
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self.refresh)
+        controls.addWidget(QLabel("As of"))
+        controls.addWidget(self.as_of)
+        controls.addWidget(refresh)
+        layout.addLayout(controls)
+        self.table = QTableWidget()
+        layout.addWidget(self.table)
+
+    def refresh(self):
+        try:
+            rows = get_document_aging(self.as_of.text().strip())
+        except Exception as exc:
+            QMessageBox.critical(self, "Error", str(exc))
+            return
+        fill_table(self.table, rows, [
+            ("Document", "document_number"), ("Type", "document_type"), ("Party", "party_name"),
+            ("Due", "due_date"), ("Outstanding", "outstanding_paisa"), ("Age", "age_days"),
+            ("Bucket", "bucket"),
+        ])
+
+
+class SettingsWidget(QWidget):
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        organization = QFormLayout()
+        self.organization_name = QLineEdit()
+        self.pan = QLineEdit()
+        self.address = QLineEdit()
+        self.phone = QLineEdit()
+        self.email = QLineEdit()
+        organization.addRow("Organization name", self.organization_name)
+        organization.addRow("PAN", self.pan)
+        organization.addRow("Address", self.address)
+        organization.addRow("Phone", self.phone)
+        organization.addRow("Email", self.email)
+        layout.addLayout(organization)
+
+        org_save = QPushButton("Save organization")
+        org_save.clicked.connect(self.save_organization)
+        layout.addWidget(org_save)
+
+        fiscal = QFormLayout()
+        self.fiscal_name = QLineEdit()
+        self.fiscal_start = QLineEdit()
+        self.fiscal_end = QLineEdit()
+        fiscal.addRow("Fiscal year name", self.fiscal_name)
+        fiscal.addRow("Start (YYYY-MM-DD)", self.fiscal_start)
+        fiscal.addRow("End (YYYY-MM-DD)", self.fiscal_end)
+        layout.addLayout(fiscal)
+        fiscal_save = QPushButton("Add fiscal year")
+        fiscal_save.clicked.connect(self.save_fiscal_year)
+        layout.addWidget(fiscal_save)
+
+        periods = QFormLayout()
+        self.period_name = QLineEdit()
+        self.period_start = QLineEdit()
+        self.period_end = QLineEdit()
+        periods.addRow("Period name", self.period_name)
+        periods.addRow("Start (YYYY-MM-DD)", self.period_start)
+        periods.addRow("End (YYYY-MM-DD)", self.period_end)
+        layout.addLayout(periods)
+        period_save = QPushButton("Add accounting period")
+        period_save.clicked.connect(self.save_period)
+        layout.addWidget(period_save)
+
+        self.message = QLabel("")
+        layout.addWidget(self.message)
+        layout.addStretch()
+        self.load_organization()
+
+    def show_message(self, text, error=False):
+        self.message.setText(text)
+        self.message.setStyleSheet(
+            "color: #b42318;" if error else "color: #067647;"
+        )
+
+    def load_organization(self):
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM organization_settings WHERE organization_id=1"
+            ).fetchone()
+        if row:
+            self.organization_name.setText(row["organization_name"] or "")
+            self.pan.setText(row["pan_number"] or "")
+            self.address.setText(row["address"] or "")
+            self.phone.setText(row["phone"] or "")
+            self.email.setText(row["email"] or "")
+
+    def save_organization(self):
+        if not self.organization_name.text().strip():
+            self.show_message("Organization name is required.", True)
+            return
+        try:
+            with get_connection() as conn:
+                with conn:
+                    conn.execute("""
+                        INSERT INTO organization_settings
+                        (organization_id, organization_name, pan_number, address, phone, email)
+                        VALUES (1, ?, ?, ?, ?, ?)
+                        ON CONFLICT(organization_id) DO UPDATE SET
+                            organization_name=excluded.organization_name,
+                            pan_number=excluded.pan_number,
+                            address=excluded.address,
+                            phone=excluded.phone,
+                            email=excluded.email
+                    """, (
+                        self.organization_name.text().strip(),
+                        self.pan.text().strip() or None,
+                        self.address.text().strip() or None,
+                        self.phone.text().strip() or None,
+                        self.email.text().strip() or None,
+                    ))
+        except Exception as exc:
+            self.show_message(str(exc), True)
+            return
+        self.show_message("Organization settings saved.")
+
+    def save_fiscal_year(self):
+        try:
+            date.fromisoformat(self.fiscal_start.text().strip())
+            date.fromisoformat(self.fiscal_end.text().strip())
+            if not self.fiscal_name.text().strip():
+                raise ValueError("Fiscal year name is required.")
+            with get_connection() as conn:
+                with conn:
+                    conn.execute("""
+                        INSERT INTO fiscal_years
+                        (year_name, start_date, end_date, status)
+                        VALUES (?, ?, ?, 'OPEN')
+                    """, (
+                        self.fiscal_name.text().strip(),
+                        self.fiscal_start.text().strip(),
+                        self.fiscal_end.text().strip(),
+                    ))
+        except Exception as exc:
+            self.show_message(str(exc), True)
+            return
+        self.show_message("Fiscal year added.")
+
+    def save_period(self):
+        try:
+            date.fromisoformat(self.period_start.text().strip())
+            date.fromisoformat(self.period_end.text().strip())
+            if not self.period_name.text().strip():
+                raise ValueError("Period name is required.")
+            with get_connection() as conn:
+                fiscal = conn.execute(
+                    "SELECT fiscal_year_id FROM fiscal_years WHERE status='OPEN' ORDER BY fiscal_year_id DESC LIMIT 1"
+                ).fetchone()
+                if not fiscal:
+                    raise ValueError("Add an open fiscal year first.")
+                with conn:
+                    conn.execute("""
+                        INSERT INTO accounting_periods
+                        (fiscal_year_id, period_name, start_date, end_date, status)
+                        VALUES (?, ?, ?, ?, 'OPEN')
+                    """, (
+                        fiscal["fiscal_year_id"],
+                        self.period_name.text().strip(),
+                        self.period_start.text().strip(),
+                        self.period_end.text().strip(),
+                    ))
+        except Exception as exc:
+            self.show_message(str(exc), True)
+            return
+        self.show_message("Accounting period added.")
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -856,6 +1316,11 @@ class MainWindow(QMainWindow):
         ledger = LedgerWidget()
         drafts = DraftsWidget()
         trial_balance = TrialBalanceWidget()
+        settings = SettingsWidget()
+        journal_register = JournalRegisterWidget()
+        cash_bank = CashBankWidget()
+        financial_statements = FinancialStatementsWidget()
+        aging = AgingWidget()
 
         root = QWidget()
         root_layout = QHBoxLayout(root)
@@ -873,6 +1338,11 @@ class MainWindow(QMainWindow):
             ("Ledger", ledger),
             ("Party History", party_history),
             ("Trial Balance", trial_balance),
+            ("Journal Register", journal_register),
+            ("Cash / Bank", cash_bank),
+            ("Financial Statements", financial_statements),
+            ("Document Aging", aging),
+            ("Settings", settings),
         ]
         stack = QStackedWidget()
         for name, page in pages:
@@ -890,6 +1360,16 @@ class MainWindow(QMainWindow):
         CHANGES.parties_changed.connect(party_history.load_parties)
         CHANGES.parties_changed.connect(journal.refresh_selectors)
         CHANGES.accounts_changed.connect(journal.refresh_selectors)
+        CHANGES.open_party_history.connect(
+            lambda party_id, context:
+            (nav.setCurrentRow(pages.index(("Party History", party_history))),
+             party_history.navigate(party_id, context))
+        )
+        CHANGES.open_account_ledger.connect(
+            lambda account_id, context:
+            (nav.setCurrentRow(pages.index(("Ledger", ledger))),
+             ledger.navigate(account_id, context))
+        )
         self.setCentralWidget(root)
         self.setStyleSheet("""
             QWidget { background: #f4f7fb; color: #172033; font-size: 13px; }

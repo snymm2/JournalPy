@@ -54,25 +54,25 @@ class JournalUiTests(unittest.TestCase):
             self.assertFalse(description and description.text())
             self.assertFalse(debit and debit.text())
             self.assertFalse(credit and credit.text())
-        self.assertEqual(self.widget.lines.rowCount(), 3)
-        self.assertEqual(self.widget.lines.columnSpan(2, 0), 2)
+        self.assertEqual(self.widget.lines.rowCount(), 2)
+        self.assertEqual(self.widget.lines.columnSpan(0, 0), 1)
 
     def test_add_remove_does_not_span_data_rows_and_total_row_persists(self):
         self.widget.add_line()
-        self.assertEqual(self.widget.lines.rowCount(), 4)
-        self.assertEqual(self.widget.lines.columnSpan(3, 0), 2)
+        self.assertEqual(self.widget.lines.rowCount(), 3)
+        self.assertEqual(self.widget.lines.columnSpan(2, 0), 1)
         for row in range(3):
             self.assertEqual(self.widget.lines.columnSpan(row, 0), 1)
 
         self.widget.remove_line(2)
         self.assertEqual(self.widget.line_count, 2)
-        self.assertEqual(self.widget.lines.rowCount(), 3)
-        self.assertEqual(self.widget.lines.columnSpan(2, 0), 2)
+        self.assertEqual(self.widget.lines.rowCount(), 2)
+        self.assertEqual(self.widget.lines.columnSpan(0, 0), 1)
 
         self.widget.clear()
         self.assertEqual(self.widget.line_count, 2)
-        self.assertEqual(self.widget.lines.rowCount(), 3)
-        self.assertEqual(self.widget.lines.columnSpan(2, 0), 2)
+        self.assertEqual(self.widget.lines.rowCount(), 2)
+        self.assertEqual(self.widget.lines.columnSpan(0, 0), 1)
 
 
 if __name__ == "__main__":

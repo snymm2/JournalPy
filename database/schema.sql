@@ -304,3 +304,46 @@ BEGIN
           AND date(NEW.end_date) >= date(p.start_date)
     ) THEN RAISE(ABORT, 'Accounting periods may not overlap') END;
 END;
+
+CREATE TABLE IF NOT EXISTS party_control_mappings (
+    mapping_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role_type TEXT NOT NULL UNIQUE
+        CHECK (role_type IN ('CUSTOMER','SUPPLIER','EMPLOYEE','OTHER')),
+    account_id INTEGER NOT NULL REFERENCES accounts(account_id) ON DELETE RESTRICT,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1))
+);
+
+CREATE TABLE IF NOT EXISTS party_control_overrides (
+    party_id INTEGER NOT NULL REFERENCES parties(party_id) ON DELETE CASCADE,
+    role_type TEXT NOT NULL
+        CHECK (role_type IN ('CUSTOMER','SUPPLIER','EMPLOYEE','OTHER')),
+    account_id INTEGER NOT NULL REFERENCES accounts(account_id) ON DELETE RESTRICT,
+    PRIMARY KEY (party_id, role_type)
+);
+
+CREATE TABLE IF NOT EXISTS accounting_documents (
+    document_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_type TEXT NOT NULL CHECK (document_type IN ('INVOICE','BILL','CREDIT_NOTE','PAYMENT','OTHER')),
+    document_number TEXT,
+    party_id INTEGER REFERENCES parties(party_id) ON DELETE RESTRICT,
+    document_date TEXT NOT NULL,
+    due_date TEXT,
+    currency_code TEXT NOT NULL DEFAULT 'NPR',
+    original_paisa INTEGER NOT NULL CHECK (original_paisa >= 0),
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN','PAID','PART_PAID','VOID')),
+    journal_entry_id INTEGER REFERENCES journal_entries(entry_id) ON DELETE RESTRICT,
+    CHECK (date(document_date) IS NOT NULL),
+    CHECK (due_date IS NULL OR date(due_date) IS NOT NULL)
+);
+
+CREATE TABLE IF NOT EXISTS accounting_document_allocations (
+    allocation_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES accounting_documents(document_id) ON DELETE CASCADE,
+    allocated_to_document_id INTEGER REFERENCES accounting_documents(document_id) ON DELETE RESTRICT,
+    journal_entry_id INTEGER REFERENCES journal_entries(entry_id) ON DELETE RESTRICT,
+    allocated_paisa INTEGER NOT NULL CHECK (allocated_paisa > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_documents_party ON accounting_documents(party_id);
+CREATE INDEX IF NOT EXISTS idx_documents_due ON accounting_documents(due_date);
+CREATE INDEX IF NOT EXISTS idx_allocations_document ON accounting_document_allocations(document_id);

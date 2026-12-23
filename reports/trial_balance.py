@@ -1,15 +1,16 @@
 from database.db import get_connection
 
 
-def get_trial_balance(as_of_date):
+def get_trial_balance(as_of_date, db_path=None):
     """
     Return account balances as of a date.
     Only posted journal entries are included.
     """
-    conn = get_connection()
+    conn = get_connection(db_path) if db_path else get_connection()
     try:
         rows = conn.execute("""
             SELECT
+                a.account_id,
                 a.account_code,
                 a.account_name,
                 a.account_type,

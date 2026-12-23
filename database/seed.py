@@ -8,16 +8,61 @@ SAMPLE_ACCOUNTS = [
     ("1000", "Assets", "ASSET", None, 0),
     ("1001", "Cash in Hand", "ASSET", "1000", 1),
     ("1002", "Bank Account", "ASSET", "1000", 1),
+    ("1003", "Petty Cash", "ASSET", "1000", 1),
+    ("1004", "Inventory", "ASSET", "1000", 1),
+    ("1005", "Prepaid Expenses", "ASSET", "1000", 1),
+    ("1006", "Staff and Other Advances", "ASSET", "1000", 1),
+    ("1100", "Fixed Assets", "ASSET", "1000", 0),
+    ("1101", "Accounts Receivable", "ASSET", "1000", 1),
+    ("1102", "Property, Plant and Equipment", "ASSET", "1100", 1),
+    ("1103", "Vehicles", "ASSET", "1100", 1),
+    ("1104", "Furniture and Fixtures", "ASSET", "1100", 1),
+    ("1105", "Computer Equipment", "ASSET", "1100", 1),
+    ("1190", "Accumulated Depreciation", "ASSET", "1100", 1),
     ("2000", "Liabilities", "LIABILITY", None, 0),
     ("2001", "Accounts Payable", "LIABILITY", "2000", 1),
+    ("2002", "Accrued Expenses", "LIABILITY", "2000", 1),
+    ("2003", "Payroll Payable", "LIABILITY", "2000", 1),
+    ("2004", "Tax Payable", "LIABILITY", "2000", 1),
+    ("2005", "VAT/Sales Tax Payable", "LIABILITY", "2000", 1),
+    ("2006", "Short-Term Loans", "LIABILITY", "2000", 1),
+    ("2007", "Long-Term Loans", "LIABILITY", "2000", 1),
+    ("2008", "Credit Card Payable", "LIABILITY", "2000", 1),
     ("3000", "Equity", "EQUITY", None, 0),
     ("3001", "Owner's Capital", "EQUITY", "3000", 1),
+    ("3002", "Share Capital", "EQUITY", "3000", 1),
+    ("3003", "Retained Earnings", "EQUITY", "3000", 1),
+    ("3004", "Current-Year Earnings", "EQUITY", "3000", 1),
+    ("3005", "Drawings/Dividends", "EQUITY", "3000", 1),
+    ("3006", "Opening Balance Equity", "EQUITY", "3000", 1),
     ("4000", "Income", "INCOME", None, 0),
     ("4001", "Sales Revenue", "INCOME", "4000", 1),
+    ("4002", "Service Revenue", "INCOME", "4000", 1),
+    ("4003", "Sales Returns and Discounts", "INCOME", "4000", 1),
+    ("4004", "Other Income", "INCOME", "4000", 1),
+    ("4005", "Interest Income", "INCOME", "4000", 1),
+    ("4006", "Foreign Exchange Gain", "INCOME", "4000", 1),
+    ("4500", "Cost of Sales", "EXPENSE", None, 0),
+    ("4501", "Purchases and Materials", "EXPENSE", "4500", 1),
+    ("4502", "Direct Labor", "EXPENSE", "4500", 1),
+    ("4503", "Freight-In", "EXPENSE", "4500", 1),
+    ("4504", "Direct Expenses", "EXPENSE", "4500", 1),
     ("5000", "Expenses", "EXPENSE", None, 0),
     ("5001", "General Expense", "EXPENSE", "5000", 1),
     ("5002", "Salary Expense", "EXPENSE", "5000", 1),
     ("5003", "Rent Expense", "EXPENSE", "5000", 1),
+    ("5004", "Utilities", "EXPENSE", "5000", 1),
+    ("5005", "Office Supplies", "EXPENSE", "5000", 1),
+    ("5006", "Repairs and Maintenance", "EXPENSE", "5000", 1),
+    ("5007", "Professional Fees", "EXPENSE", "5000", 1),
+    ("5008", "Insurance", "EXPENSE", "5000", 1),
+    ("5009", "Advertising", "EXPENSE", "5000", 1),
+    ("5010", "Travel Expense", "EXPENSE", "5000", 1),
+    ("5011", "Bank Charges", "EXPENSE", "5000", 1),
+    ("5012", "Depreciation Expense", "EXPENSE", "5000", 1),
+    ("5013", "Bad Debt Expense", "EXPENSE", "5000", 1),
+    ("5014", "Interest Expense", "EXPENSE", "5000", 1),
+    ("5015", "Foreign Exchange Loss", "EXPENSE", "5000", 1),
 ]
 
 SAMPLE_TYPES = [
@@ -83,8 +128,30 @@ def seed_database(demo_entries=0, reset=False):
 
             if demo_entries:
                 seed_demo_data(conn, int(demo_entries))
+            seed_control_mappings(conn)
     finally:
         conn.close()
+
+
+def seed_control_mappings(conn):
+    payable = conn.execute(
+        "SELECT account_id FROM accounts WHERE account_code='2001'"
+    ).fetchone()
+    receivable = conn.execute("""
+        SELECT account_id FROM accounts
+        WHERE account_code IN ('1101', '1003')
+        ORDER BY account_code LIMIT 1
+    """).fetchone()
+    if payable:
+        conn.execute("""
+            INSERT OR IGNORE INTO party_control_mappings
+            (role_type, account_id, is_active) VALUES ('SUPPLIER', ?, 1)
+        """, (payable["account_id"],))
+    if receivable:
+        conn.execute("""
+            INSERT OR IGNORE INTO party_control_mappings
+            (role_type, account_id, is_active) VALUES ('CUSTOMER', ?, 1)
+        """, (receivable["account_id"],))
 
 
 def seed_demo_data(conn, entry_count):

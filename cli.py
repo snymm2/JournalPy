@@ -111,7 +111,7 @@ def cmd_journal(args):
             })
 
     entry_id = create_journal_entry(
-        args.voucher,
+        None if args.voucher in ("", "-") else args.voucher,
         args.date,
         period["period_id"],
         entry_type["entry_type_id"],
@@ -165,7 +165,7 @@ def build_parser():
     history.set_defaults(func=cmd_party_history)
 
     journal = sub.add_parser("journal")
-    journal.add_argument("voucher")
+    journal.add_argument("voucher", help="Voucher number, or '-' to generate automatically")
     journal.add_argument("date")
     journal.add_argument("narration")
     journal.add_argument(

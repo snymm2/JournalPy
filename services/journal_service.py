@@ -1,4 +1,32 @@
 from database.db import get_connection
+import re
+
+
+def next_voucher_number(entry_type_id, entry_date, db_path=None):
+    conn = get_connection(db_path) if db_path else get_connection()
+    try:
+        entry_type = conn.execute(
+            "SELECT voucher_prefix FROM journal_entry_types WHERE entry_type_id=?",
+            (entry_type_id,),
+        ).fetchone()
+        if not entry_type:
+            raise ValueError("Entry type does not exist.")
+
+        year = str(entry_date)[:4]
+        prefix = f"{entry_type['voucher_prefix']}-{year}-"
+        rows = conn.execute(
+            "SELECT voucher_number FROM journal_entries WHERE voucher_number LIKE ?",
+            (prefix + "%",),
+        ).fetchall()
+        highest = 0
+        pattern = re.compile(rf"^{re.escape(prefix)}(\d{{6,}})$")
+        for row in rows:
+            match = pattern.match(row["voucher_number"] or "")
+            if match:
+                highest = max(highest, int(match.group(1)))
+        return f"{prefix}{highest + 1:06d}"
+    finally:
+        conn.close()
 
 
 def create_journal_entry(
@@ -31,6 +59,26 @@ def create_journal_entry(
     conn = get_connection(db_path) if db_path else get_connection()
     try:
         with conn:
+            if not voucher_number or not str(voucher_number).strip():
+                entry_type = conn.execute(
+                    "SELECT voucher_prefix FROM journal_entry_types WHERE entry_type_id=?",
+                    (entry_type_id,),
+                ).fetchone()
+                if not entry_type:
+                    raise ValueError("Entry type does not exist.")
+                year = str(entry_date)[:4]
+                prefix = f"{entry_type['voucher_prefix']}-{year}-"
+                rows = conn.execute(
+                    "SELECT voucher_number FROM journal_entries WHERE voucher_number LIKE ?",
+                    (prefix + "%",),
+                ).fetchall()
+                highest = 0
+                pattern = re.compile(rf"^{re.escape(prefix)}(\d{{6,}})$")
+                for row in rows:
+                    match = pattern.match(row["voucher_number"] or "")
+                    if match:
+                        highest = max(highest, int(match.group(1)))
+                voucher_number = f"{prefix}{highest + 1:06d}"
             cursor = conn.execute("""
                 INSERT INTO journal_entries (
                     voucher_number, entry_date, period_id, entry_type_id,

@@ -16,7 +16,7 @@ def get_account_ledger(account_id, start_date=None, end_date=None, db_path=None)
         rows = conn.execute(f"""
             SELECT je.entry_date, je.voucher_number, je.narration,
                    l.description, l.debit_paisa, l.credit_paisa,
-                   p.party_name
+                   p.party_id, p.party_name
             FROM journal_entry_lines l
             JOIN journal_entries je ON je.entry_id = l.entry_id
             LEFT JOIN parties p ON p.party_id = l.party_id
