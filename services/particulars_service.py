@@ -95,6 +95,8 @@ def search_particulars(query="", db_path=None):
             "id": row["account_id"],
             "label": f"{row['account_name']} ({row['account_code']})",
             "account_id": row["account_id"],
+            "account_name": row["account_name"],
+            "account_code": row["account_code"],
             "party_id": None,
         } for row in accounts]
 

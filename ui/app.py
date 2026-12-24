@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 
+import qdarktheme
+
 from database.db import initialize_database, get_connection
 from database.seed import seed_database
 from reports.exports import export_csv, export_json, export_xlsx
@@ -41,7 +43,8 @@ class DataChanges(QObject):
     open_party_history = Signal(int, object)
     open_account_ledger = Signal(int, object)
     open_journal_register = Signal()
-    open_posted_journal = Signal(int)
+    open_posted_journal = Signal(int, str)
+    open_page = Signal(str)
     draft_updated = Signal()
 
 
@@ -52,6 +55,8 @@ def fill_table(table, rows, columns):
     table.setColumnCount(len(columns))
     table.setHorizontalHeaderLabels([label for label, _ in columns])
     table.setRowCount(len(rows))
+    table.verticalHeader().setDefaultSectionSize(30)
+    table.horizontalHeader().setMinimumSectionSize(90)
     for row_index, row in enumerate(rows):
         for column_index, (_, key) in enumerate(columns):
             value = row.get(key, "")
@@ -59,10 +64,11 @@ def fill_table(table, rows, columns):
 
 
 def configure_link_column(table, column, width):
-    table.horizontalHeader().setSectionResizeMode(
-        column, QHeaderView.ResizeMode.Fixed
-    )
+    header = table.horizontalHeader()
+    header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
     table.setColumnWidth(column, width)
+    table.horizontalHeader().setMinimumSectionSize(64)
+    table.horizontalHeader().setSectionsMovable(True)
 
 
 def rupees_to_paisa(text):
@@ -105,6 +111,27 @@ class SearchCombo(QComboBox):
         completer.setCaseSensitivity(Qt.CaseInsensitive)
         completer.setFilterMode(Qt.MatchContains)
         completer.setCompletionMode(QCompleter.PopupCompletion)
+        self.textActivated.connect(self._sync_activated_text)
+
+    def _sync_activated_text(self, text):
+        index = self.findText(text, Qt.MatchExactly)
+        if index >= 0:
+            self.setCurrentIndex(index)
+
+    def selected_particular(self):
+        text = self.currentText().strip()
+        if not text:
+            return None
+        index = self.findText(text, Qt.MatchExactly)
+        if index >= 0:
+            self.setCurrentIndex(index)
+            return self.itemData(index)
+        selected_index = self.currentIndex()
+        if 0 <= selected_index < self.count():
+            selected = self.itemData(selected_index)
+            if selected and self.itemText(selected_index).strip() == text:
+                return selected
+        return None
 
 
 class AccountsWidget(QWidget):
@@ -371,6 +398,12 @@ class JournalWidget(QWidget):
         self.lines.setColumnWidth(2, 115)
         self.lines.setColumnWidth(3, 115)
         self.lines.setColumnWidth(4, 55)
+        journal_header = self.lines.horizontalHeader()
+        journal_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        journal_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        journal_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        journal_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        journal_header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
         self.lines.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         layout.addWidget(self.lines)
         self.line_count = 2
@@ -420,7 +453,7 @@ class JournalWidget(QWidget):
         self.refresh_selectors()
         self.update_totals()
 
-    def load_posted_entry(self, entry_id):
+    def load_posted_entry(self, entry_id, return_tab="Journal Register"):
         conn = get_connection()
         try:
             header = conn.execute("""
@@ -444,7 +477,7 @@ class JournalWidget(QWidget):
 
         self.editing_entry_id = None
         self.read_only_entry_id = entry_id
-        self.read_only_return_tab = "Journal Register"
+        self.read_only_return_tab = return_tab
         self.voucher.setText(header["voucher_number"])
         self.date.setText(header["entry_date"])
         self.narration.setText(header["narration"] or "")
@@ -456,8 +489,9 @@ class JournalWidget(QWidget):
         self.reference.setEnabled(False)
         if not hasattr(self, "read_only_return"):
             self.read_only_return = QPushButton("Return to Journal Register")
-            self.read_only_return.clicked.connect(self.return_to_register)
+            self.read_only_return.clicked.connect(self.return_from_read_only)
             self.layout().addWidget(self.read_only_return)
+        self.read_only_return.setText(f"Return to {return_tab}")
         self.read_only_return.setVisible(True)
         self.add_row.setEnabled(False)
         self.clear_button.setEnabled(False)
@@ -528,6 +562,10 @@ class JournalWidget(QWidget):
                     item.setFlags(item.flags() | Qt.ItemIsEditable)
         self.clear()
 
+    def return_from_read_only(self):
+        target = getattr(self, "read_only_return_tab", "Journal Register")
+        CHANGES.open_page.emit(target)
+
     def suggest_voucher(self):
         try:
             with get_connection() as conn:
@@ -553,7 +591,7 @@ class JournalWidget(QWidget):
         for row in range(self.line_count):
             container = self.lines.cellWidget(row, 0)
             particular = container.findChild(SearchCombo, "particular") if container else None
-            selected = particular.currentData() if particular else None
+            selected = particular.selected_particular() if particular else None
             states.append({
                 "particular": selected,
                 "description": self.lines.item(row, 1).text() if self.lines.item(row, 1) else "",
@@ -672,7 +710,7 @@ class JournalWidget(QWidget):
                 particular.setMinimumWidth(340)
                 container_layout.addWidget(particular)
                 self.lines.setCellWidget(row, 0, container)
-            selected = particular.currentData()
+            selected = particular.selected_particular()
             particular.clear()
             for item in search_particulars():
                 particular.addItem(item["label"], item)
@@ -700,7 +738,7 @@ class JournalWidget(QWidget):
             if not container:
                 continue
             particular = container.findChild(SearchCombo, "particular")
-            selected = particular.currentData()
+            selected = particular.selected_particular()
             if not selected:
                 continue
             if selected["kind"] == "account":
@@ -1005,12 +1043,17 @@ class JournalRegisterWidget(QWidget):
         super().__init__()
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search voucher, type, reference, or narration")
+        self.search.textChanged.connect(self.refresh)
         self.start_date = QLineEdit()
         self.start_date.setPlaceholderText("YYYY-MM-DD")
         self.end_date = QLineEdit()
         self.end_date.setPlaceholderText("YYYY-MM-DD")
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self.refresh)
+        controls.addWidget(QLabel("Search"))
+        controls.addWidget(self.search)
         controls.addWidget(QLabel("From"))
         controls.addWidget(self.start_date)
         controls.addWidget(QLabel("To"))
@@ -1030,6 +1073,15 @@ class JournalRegisterWidget(QWidget):
         if self.end_date.text().strip():
             clauses.append("je.entry_date <= ?")
             params.append(self.end_date.text().strip())
+        search_text = self.search.text().strip()
+        if search_text:
+            clauses.append("""(
+                je.voucher_number LIKE ? OR jet.type_name LIKE ?
+                OR COALESCE(je.reference_number,'') LIKE ?
+                OR COALESCE(je.narration,'') LIKE ?
+            )""")
+            pattern = f"%{search_text}%"
+            params.extend([pattern, pattern, pattern, pattern])
         with get_connection() as conn:
             rows = conn.execute(f"""
                 SELECT je.entry_id, je.entry_date, je.voucher_number,
@@ -1074,7 +1126,7 @@ class JournalRegisterWidget(QWidget):
             self.table.setCellWidget(row, 6, actions)
 
     def view_entry(self, entry_id):
-        CHANGES.open_posted_journal.emit(entry_id)
+        CHANGES.open_posted_journal.emit(entry_id, "Journal Register")
 
     def create_reversal(self, entry_id):
         if QMessageBox.question(
@@ -1207,11 +1259,19 @@ class LedgerWidget(QWidget):
             row["running"] = row["running_paisa"] / 100
         fill_table(self.table, rows, [
             ("Date", "entry_date"), ("Voucher", "voucher_number"),
-            ("Narration", "narration"), ("Party", "party_name"),
-            ("Description", "description"), ("Debit", "debit"),
+            ("Account", "counterpart_account_name"), ("Party", "party_name"),
+            ("Debit", "debit"),
             ("Credit", "credit"), ("Running", "running"),
         ])
         for row_index, item in enumerate(rows):
+            voucher = item["voucher_number"]
+            voucher_button = QPushButton(voucher)
+            voucher_button.setToolTip("View journal entry")
+            voucher_button.clicked.connect(
+                lambda _checked=False, entry_id=item["entry_id"]:
+                CHANGES.open_posted_journal.emit(entry_id, "Ledger")
+            )
+            self.table.setCellWidget(row_index, 1, voucher_button)
             if not item.get("party_id"):
                 continue
             button = QPushButton(item["party_name"])
@@ -1231,6 +1291,8 @@ class LedgerWidget(QWidget):
                 )
             )
             self.table.setCellWidget(row_index, 3, button)
+        configure_link_column(self.table, 1, 150)
+        configure_link_column(self.table, 2, 240)
         configure_link_column(self.table, 3, 220)
 
 
@@ -1704,10 +1766,16 @@ class MainWindow(QMainWindow):
             lambda: nav.setCurrentRow(pages.index(("Draft Entries", drafts)))
         )
         CHANGES.open_posted_journal.connect(
-            lambda entry_id: (
+            lambda entry_id, return_tab: (
                 journal.exit_read_only(),
                 nav.setCurrentRow(pages.index(("Journal", journal))),
-                journal.load_posted_entry(entry_id),
+                journal.load_posted_entry(entry_id, return_tab),
+            )
+        )
+        CHANGES.open_page.connect(
+            lambda page_name: (
+                journal.exit_read_only(),
+                nav.setCurrentRow(pages.index((page_name, dict(pages)[page_name]))),
             )
         )
         CHANGES.open_journal_register.connect(
@@ -1743,6 +1811,9 @@ def main():
     initialize_database()
     seed_database()
     app = QApplication(sys.argv)
+
+    qdarktheme.setup_theme("auto")
+
     window = MainWindow()
     window.resize(1050, 700)
     window.show()

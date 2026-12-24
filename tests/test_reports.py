@@ -82,6 +82,9 @@ class ReportTests(unittest.TestCase):
         ledger = get_account_ledger(expense, db_path=self.db_path)
         self.assertEqual(len(ledger), 1)
         self.assertEqual(ledger[0]["running_paisa"], 1000)
+        self.assertEqual(ledger[0]["ledger_account_code"], "5001")
+        self.assertEqual(ledger[0]["ledger_account_name"], "Expense")
+        self.assertEqual(ledger[0]["counterpart_account_name"], "Cash")
 
 
 if __name__ == "__main__":

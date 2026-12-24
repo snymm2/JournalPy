@@ -222,18 +222,18 @@ def seed_demo_data(conn, entry_count):
 
         if template == 0:
             type_name = "Cash Receipt"
-            narration = "Cash received against customer account"
-            description = "Customer account receipt"
+            narration = "Direct cash received against Accounts Receivable"
+            description = "Control account receipt without party"
             lines = [
                 (accounts["1001"], None, amount, 0),
-                (accounts["1101"], customers[(index - 1) % len(customers)], 0, amount),
+                (accounts["1101"], None, 0, amount),
             ]
         elif template == 1:
             type_name = "Cash Payment"
-            narration = "Cash paid for general operating expense"
-            description = "Operating expense"
+            narration = "Cash paid to supplier"
+            description = "Supplier account payment"
             lines = [
-                (accounts["5001"], suppliers[(index - 1) % len(suppliers)], amount, 0),
+                (accounts["2001"], suppliers[(index - 1) % len(suppliers)], amount, 0),
                 (accounts["1001"], None, 0, amount),
             ]
         elif template == 2:
@@ -241,13 +241,13 @@ def seed_demo_data(conn, entry_count):
             narration = "Purchase settled by bank"
             description = "Purchase or materials"
             lines = [
-                (accounts["4501"], suppliers[(index - 1) % len(suppliers)], amount, 0),
+                (accounts["4501"], None, amount, 0),
                 (accounts["1002"], None, 0, amount),
             ]
         elif template == 3:
             type_name = "Bank Receipt"
             narration = "Customer receipt through bank"
-            description = "Bank receipt"
+            description = "Customer account receipt"
             lines = [
                 (accounts["1002"], None, amount, 0),
                 (accounts["1101"], customers[(index - 1) % len(customers)], 0, amount),
@@ -261,12 +261,12 @@ def seed_demo_data(conn, entry_count):
                 (accounts["2003"], None, 0, amount),
             ]
         else:
-            type_name = "Opening Entry"
-            narration = "Opening owner capital introduced"
-            description = "Opening balance"
+            type_name = "Journal Voucher"
+            narration = "Direct Accounts Payable transaction"
+            description = "Control account entry without party"
             lines = [
-                (accounts["1001"], None, amount, 0),
-                (accounts["3001"], None, 0, amount),
+                (accounts["4501"], None, amount, 0),
+                (accounts["2001"], None, 0, amount),
             ]
 
         entry_type = entry_types[type_name]

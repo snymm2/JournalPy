@@ -30,6 +30,15 @@ python -m pytest -q
 python -m compileall -q .
 ```
 
+Recommended test strategy:
+
+- Put SQLite/service rules in temporary-database unittest or pytest cases.
+- Put report calculations in report-service tests using small deterministic fixtures.
+- Put widget lifecycle and navigation behavior in offscreen Qt tests.
+- Keep seed tests focused on seed invariants, not the default application database.
+- Run targeted tests during implementation, then the complete suite and offscreen smoke test.
+- Test posted-entry immutability and direct-account versus party-linked particulars explicitly.
+
 ## Change workflow
 
 1. Read relevant schema, service, report, UI, and tests.

@@ -64,27 +64,66 @@ class DemoSeedTests(unittest.TestCase):
                     GROUP BY jet.type_name
                 """).fetchall()
             ]
-            customer_id = conn.execute(
-                "SELECT party_id FROM parties WHERE party_code='CUST-001'"
-            ).fetchone()["party_id"]
             receivable_id = conn.execute(
                 "SELECT account_id FROM accounts WHERE account_code='1101'"
             ).fetchone()["account_id"]
             customer_lines = conn.execute("""
                 SELECT COUNT(*) AS count
                 FROM journal_entry_lines
-                WHERE party_id=? AND account_id=?
-            """, (customer_id, receivable_id)).fetchone()["count"]
+                WHERE party_id IS NOT NULL
+                  AND account_id=?
+                  AND party_id IN (
+                    SELECT party_id FROM party_roles WHERE role_type='CUSTOMER'
+                  )
+            """, (receivable_id,)).fetchone()["count"]
+            direct_cash_receivable_lines = conn.execute("""
+                SELECT COUNT(*) AS count
+                FROM journal_entry_lines l
+                JOIN journal_entries je ON je.entry_id=l.entry_id
+                JOIN accounts ar ON ar.account_id=l.account_id
+                JOIN journal_entry_lines cash_line
+                  ON cash_line.entry_id=l.entry_id
+                 AND cash_line.account_id=(SELECT account_id FROM accounts WHERE account_code='1001')
+                WHERE je.voucher_number='DEMO-0001'
+                  AND ar.account_code='1101'
+                  AND l.party_id IS NULL
+            """).fetchone()["count"]
+            direct_receivable_lines = conn.execute("""
+                SELECT COUNT(*) AS count
+                FROM journal_entry_lines
+                WHERE party_id IS NULL AND account_id=?
+            """, (receivable_id,)).fetchone()["count"]
+            payable_id = conn.execute(
+                "SELECT account_id FROM accounts WHERE account_code='2001'"
+            ).fetchone()["account_id"]
+            direct_payable_lines = conn.execute("""
+                SELECT COUNT(*) AS count
+                FROM journal_entry_lines
+                WHERE party_id IS NULL AND account_id=?
+            """, (payable_id,)).fetchone()["count"]
+            party_payable_lines = conn.execute("""
+                SELECT COUNT(*) AS count
+                FROM journal_entry_lines
+                WHERE party_id IS NOT NULL
+                  AND account_id=?
+                  AND party_id IN (
+                    SELECT party_id FROM party_roles WHERE role_type='SUPPLIER'
+                  )
+            """, (payable_id,)).fetchone()["count"]
             sales_lines = conn.execute("""
                 SELECT COUNT(*) AS count
                 FROM journal_entry_lines
-                WHERE party_id=? AND account_id=(
+                WHERE party_id IS NOT NULL AND account_id=(
                     SELECT account_id FROM accounts WHERE account_code='4001'
                 )
-            """, (customer_id,)).fetchone()["count"]
+            """).fetchone()["count"]
             conn.close()
             self.assertGreaterEqual(len(types), 5)
             self.assertGreater(customer_lines, 0)
+            self.assertGreater(direct_cash_receivable_lines, 0)
+            self.assertGreater(direct_receivable_lines, 0)
+            self.assertGreater(party_payable_lines, 0)
+            self.assertGreater(direct_payable_lines, 0)
             self.assertEqual(sales_lines, 0)
 
 

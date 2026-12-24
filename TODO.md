@@ -54,8 +54,17 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Trial Balance account drill-down
 - [x] Journal Register
 - [x] Journal Register entry detail drill-down in read-only Journal tab
+- [x] Journal Register text search
 - [x] Read-only Journal to Journal Register return clears the Journal tab
+- [x] Read-only posted-entry return targets originating page
+- [x] Interactive table columns replace fixed link-column sizing where appropriate
 - [x] Compact Journal Register icon actions with tooltips
+- [x] Ledger account-name column and larger shared table rows
+- [x] Ledger counterpart-account column and voucher detail links
+- [x] Direct control-account particulars do not implicitly attach parties
+- [x] Direct AR/AP UI particulars regression test
+- [x] Exact direct-account autocomplete selection prevents stale party data
+- [x] Demo Cash→AR direct and party-linked templates verified separately
 - [x] Cash/Bank Book
 - [x] Accounts Receivable / Accounts Payable summaries
 - [x] Profit and Loss
@@ -108,6 +117,7 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Additional core report, aging, export, and Milestone 1 tests
 - [x] Varied deterministic demo journal seed tests
 - [x] Demo parties assigned to control accounts instead of revenue/expense accounts
+- [x] Demo seeds include party-linked and direct AR/AP control-account entries
 - [ ] Additional report/navigation test coverage
 - [ ] Broad GUI/service test coverage
 - [ ] pytest-qt rapid navigation/row lifecycle regressions
