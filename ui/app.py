@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMainWindow, QMessageBox, QPushButton, QCheckBox, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QListWidget,
-    QListWidgetItem, QStackedWidget, QHeaderView, QScrollArea, QGroupBox,
+    QListWidgetItem,     QStackedWidget, QHeaderView, QScrollArea, QGroupBox,
     QSizePolicy,
 )
 
@@ -40,6 +40,8 @@ class DataChanges(QObject):
     drafts_changed = Signal()
     open_party_history = Signal(int, object)
     open_account_ledger = Signal(int, object)
+    open_journal_register = Signal()
+    open_posted_journal = Signal(int)
     draft_updated = Signal()
 
 
@@ -388,9 +390,9 @@ class JournalWidget(QWidget):
         footer.addWidget(self.footer_credit)
         layout.addLayout(footer)
 
-        add_row = QPushButton("Add line")
-        add_row.clicked.connect(self.add_line)
-        layout.addWidget(add_row)
+        self.add_row = QPushButton("Add line")
+        self.add_row.clicked.connect(self.add_line)
+        layout.addWidget(self.add_row)
 
         totals = QHBoxLayout()
         totals.addStretch()
@@ -405,10 +407,10 @@ class JournalWidget(QWidget):
         buttons = QHBoxLayout()
         self.save_draft = QPushButton("Save draft")
         self.save_draft.clicked.connect(self.save)
-        clear = QPushButton("Clear")
-        clear.clicked.connect(self.clear)
+        self.clear_button = QPushButton("Clear")
+        self.clear_button.clicked.connect(self.clear)
         buttons.addWidget(self.save_draft)
-        buttons.addWidget(clear)
+        buttons.addWidget(self.clear_button)
         layout.addLayout(buttons)
 
         CHANGES.accounts_changed.connect(self.refresh_selectors)
@@ -417,6 +419,114 @@ class JournalWidget(QWidget):
         self.sync_line_rows()
         self.refresh_selectors()
         self.update_totals()
+
+    def load_posted_entry(self, entry_id):
+        conn = get_connection()
+        try:
+            header = conn.execute("""
+                SELECT je.*, jet.type_name
+                FROM journal_entries je
+                JOIN journal_entry_types jet ON jet.entry_type_id=je.entry_type_id
+                WHERE je.entry_id=? AND je.status='POSTED'
+            """, (entry_id,)).fetchone()
+            lines = conn.execute("""
+                SELECT jel.*, a.account_code, a.account_name, p.party_name
+                FROM journal_entry_lines jel
+                JOIN accounts a ON a.account_id=jel.account_id
+                LEFT JOIN parties p ON p.party_id=jel.party_id
+                WHERE jel.entry_id=?
+                ORDER BY jel.line_id
+            """, (entry_id,)).fetchall()
+        finally:
+            conn.close()
+        if not header:
+            raise ValueError("Posted entry not found.")
+
+        self.editing_entry_id = None
+        self.read_only_entry_id = entry_id
+        self.read_only_return_tab = "Journal Register"
+        self.voucher.setText(header["voucher_number"])
+        self.date.setText(header["entry_date"])
+        self.narration.setText(header["narration"] or "")
+        self.reference.setText(header["reference_number"] or "")
+        self.save_draft.setVisible(False)
+        self.voucher.setEnabled(False)
+        self.date.setEnabled(False)
+        self.narration.setEnabled(False)
+        self.reference.setEnabled(False)
+        if not hasattr(self, "read_only_return"):
+            self.read_only_return = QPushButton("Return to Journal Register")
+            self.read_only_return.clicked.connect(self.return_to_register)
+            self.layout().addWidget(self.read_only_return)
+        self.read_only_return.setVisible(True)
+        self.add_row.setEnabled(False)
+        self.clear_button.setEnabled(False)
+        for row in range(self.lines.rowCount()):
+            remove = self.lines.cellWidget(row, 4)
+            if remove:
+                remove.setEnabled(False)
+
+        self.line_count = max(2, len(lines))
+        self.sync_line_rows()
+        self.refresh_selectors()
+        for row in range(self.line_count):
+            container = self.lines.cellWidget(row, 0)
+            particular = container.findChild(SearchCombo, "particular")
+            particular.setEnabled(False)
+            for col in (1, 2, 3):
+                item = self.lines.item(row, col)
+                if item:
+                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+        for row, line in enumerate(lines[:self.line_count]):
+            container = self.lines.cellWidget(row, 0)
+            particular = container.findChild(SearchCombo, "particular")
+            particular.setCurrentIndex(-1)
+            for index in range(particular.count()):
+                item = particular.itemData(index)
+                if item and item["kind"] == "party" and item["party_id"] == line["party_id"]:
+                    particular.setCurrentIndex(index)
+                    break
+                if item and item["kind"] == "account" and item["account_id"] == line["account_id"]:
+                    particular.setCurrentIndex(index)
+                    break
+            self.lines.setItem(row, 1, QTableWidgetItem(line["description"] or ""))
+            debit = paisa_to_rupees(line["debit_paisa"])
+            credit = paisa_to_rupees(line["credit_paisa"])
+            self.lines.setItem(row, 2, QTableWidgetItem(f"Rs. {debit}" if debit else ""))
+            self.lines.setItem(row, 3, QTableWidgetItem(f"Rs. {credit}" if credit else ""))
+        self.validation_message.setText("Posted entry (read-only)")
+        self.validation_message.setStyleSheet("color: #475569;")
+        self.update_totals()
+
+    def return_to_register(self):
+        CHANGES.open_journal_register.emit()
+
+    def exit_read_only(self):
+        self.read_only_entry_id = None
+        self.save_draft.setVisible(True)
+        self.voucher.setEnabled(True)
+        self.date.setEnabled(True)
+        self.narration.setEnabled(True)
+        self.reference.setEnabled(True)
+        self.add_row.setEnabled(True)
+        self.clear_button.setEnabled(True)
+        if hasattr(self, "read_only_return"):
+            self.read_only_return.setVisible(False)
+        self.refresh_selectors()
+        for row in range(self.lines.rowCount()):
+            container = self.lines.cellWidget(row, 0)
+            if container:
+                particular = container.findChild(SearchCombo, "particular")
+                if particular:
+                    particular.setEnabled(True)
+            remove = self.lines.cellWidget(row, 4)
+            if remove:
+                remove.setEnabled(True)
+            for col in (1, 2, 3):
+                item = self.lines.item(row, col)
+                if item:
+                    item.setFlags(item.flags() | Qt.ItemIsEditable)
+        self.clear()
 
     def suggest_voucher(self):
         try:
@@ -580,6 +690,7 @@ class JournalWidget(QWidget):
         self.reference.clear()
         self.voucher.setEnabled(True)
         self.save_draft.setText("Save draft")
+        self.validation_message.setText("")
         self.rebuild_lines([{}, {}])
 
     def collect_lines(self):
@@ -945,12 +1056,25 @@ class JournalRegisterWidget(QWidget):
             actions = QWidget()
             action_layout = QHBoxLayout(actions)
             action_layout.setContentsMargins(2, 2, 2, 2)
-            reversal = QPushButton("Reverse")
+            action_layout.setSpacing(4)
+            view = QPushButton("👁")
+            view.setFixedSize(32, 28)
+            view.setToolTip("View entry")
+            view.clicked.connect(
+                lambda _checked=False, entry_id=entry["entry_id"]: self.view_entry(entry_id)
+            )
+            reversal = QPushButton("↶")
+            reversal.setFixedSize(32, 28)
+            reversal.setToolTip("Create reversal draft")
             reversal.clicked.connect(
                 lambda _checked=False, entry_id=entry["entry_id"]: self.create_reversal(entry_id)
             )
+            action_layout.addWidget(view)
             action_layout.addWidget(reversal)
             self.table.setCellWidget(row, 6, actions)
+
+    def view_entry(self, entry_id):
+        CHANGES.open_posted_journal.emit(entry_id)
 
     def create_reversal(self, entry_id):
         if QMessageBox.question(
@@ -1559,6 +1683,7 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(nav)
         root_layout.addWidget(stack)
         drafts.edit_requested = lambda entry_id: (
+            journal.exit_read_only(),
             nav.setCurrentRow(0),
             journal.load_draft(entry_id),
         )
@@ -1577,6 +1702,20 @@ class MainWindow(QMainWindow):
         )
         CHANGES.draft_updated.connect(
             lambda: nav.setCurrentRow(pages.index(("Draft Entries", drafts)))
+        )
+        CHANGES.open_posted_journal.connect(
+            lambda entry_id: (
+                journal.exit_read_only(),
+                nav.setCurrentRow(pages.index(("Journal", journal))),
+                journal.load_posted_entry(entry_id),
+            )
+        )
+        CHANGES.open_journal_register.connect(
+            lambda: (
+                journal.exit_read_only(),
+                nav.setCurrentRow(pages.index(("Journal Register", journal_register))),
+                journal_register.refresh(),
+            )
         )
         self.setCentralWidget(root)
         self.setStyleSheet("""

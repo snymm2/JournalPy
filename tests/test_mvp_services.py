@@ -142,6 +142,44 @@ class MvpServiceTests(unittest.TestCase):
         self.assertEqual(len(all_rows), 2)
         self.assertEqual([row["roles"] for row in customer_rows], ["CUSTOMER"])
         self.assertEqual([row["roles"] for row in supplier_rows], ["SUPPLIER"])
+
+    def test_party_history_labels_control_account_lines_with_role(self):
+        conn = get_connection(self.db_path)
+        with conn:
+            ar_id = conn.execute("""
+                INSERT INTO accounts (account_code, account_name, account_type)
+                VALUES ('1101-HISTORY', 'Accounts Receivable', 'ASSET')
+            """).lastrowid
+            cash_id = conn.execute("""
+                INSERT INTO accounts (account_code, account_name, account_type)
+                VALUES ('1001-HISTORY', 'Cash', 'ASSET')
+            """).lastrowid
+            conn.execute("""
+                INSERT INTO party_control_mappings (role_type, account_id)
+                VALUES ('CUSTOMER', ?)
+            """, (ar_id,))
+        conn.close()
+        party_id = create_party(
+            "History Customer", "ORGANIZATION", roles=["CUSTOMER"],
+            db_path=self.db_path,
+        )
+        entry_id = create_journal_entry(
+            "HISTORY-CUSTOMER", "2026-06-01", self.period_id, self.entry_type_id,
+            "Customer receipt", [
+                {"account_id": cash_id, "debit_paisa": 1000, "credit_paisa": 0},
+                {"account_id": ar_id, "party_id": party_id,
+                 "debit_paisa": 0, "credit_paisa": 1000},
+            ], db_path=self.db_path,
+        )
+        conn = get_connection(self.db_path)
+        conn.execute("UPDATE journal_entries SET status='POSTED' WHERE entry_id=?", (entry_id,))
+        conn.commit()
+        conn.close()
+
+        rows = get_party_transactions(party_id, db_path=self.db_path)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["account_id"], ar_id)
+        self.assertEqual(rows[0]["roles"], "CUSTOMER")
         conn = get_connection(self.db_path)
         with self.assertRaises(Exception):
             with conn:

@@ -154,7 +154,7 @@ def seed_control_mappings(conn):
 
 
 def seed_demo_data(conn, entry_count):
-    """Insert deterministic parties and balanced posted sample journals."""
+    """Insert deterministic, varied posted sample journals."""
     parties = [
         ("CUST-001", "Demo Customer One", "ORGANIZATION", "CUSTOMER"),
         ("CUST-002", "Demo Customer Two", "INDIVIDUAL", "CUSTOMER"),
@@ -180,15 +180,34 @@ def seed_demo_data(conn, entry_count):
     period = conn.execute(
         "SELECT period_id FROM accounting_periods WHERE period_name='December 2026'"
     ).fetchone()
-    entry_type = conn.execute(
-        "SELECT entry_type_id FROM journal_entry_types WHERE type_name='Journal Voucher'"
-    ).fetchone()
-    expense = conn.execute(
-        "SELECT account_id FROM accounts WHERE account_code='5001'"
-    ).fetchone()
-    cash = conn.execute(
-        "SELECT account_id FROM accounts WHERE account_code='1001'"
-    ).fetchone()
+    entry_types = {
+        row["type_name"]: row
+        for row in conn.execute(
+            "SELECT entry_type_id, type_name FROM journal_entry_types"
+        ).fetchall()
+    }
+
+    def account(code):
+        row = conn.execute(
+            "SELECT account_id FROM accounts WHERE account_code=?", (code,)
+        ).fetchone()
+        if not row:
+            raise ValueError(f"Seed account {code} is missing.")
+        return row["account_id"]
+
+    accounts = {
+        code: account(code)
+        for code in (
+            "1001", "1002", "1101", "2001", "2003", "3001",
+            "4001", "4002", "4501", "5001", "5002",
+        )
+    }
+    customers = [party_id for party_id, role in zip(
+        party_ids, ("CUSTOMER", "CUSTOMER", "SUPPLIER", "SUPPLIER")
+    ) if role == "CUSTOMER"]
+    suppliers = [party_id for party_id, role in zip(
+        party_ids, ("CUSTOMER", "CUSTOMER", "SUPPLIER", "SUPPLIER")
+    ) if role == "SUPPLIER"]
 
     for index in range(1, int(entry_count) + 1):
         voucher = f"DEMO-{index:04d}"
@@ -198,27 +217,74 @@ def seed_demo_data(conn, entry_count):
         if exists:
             continue
         day = ((index - 1) % 31) + 1
+        amount = (1000 + (index * 137) % 10000) * 100
+        template = (index - 1) % 6
+
+        if template == 0:
+            type_name = "Cash Receipt"
+            narration = "Cash received against customer account"
+            description = "Customer account receipt"
+            lines = [
+                (accounts["1001"], None, amount, 0),
+                (accounts["1101"], customers[(index - 1) % len(customers)], 0, amount),
+            ]
+        elif template == 1:
+            type_name = "Cash Payment"
+            narration = "Cash paid for general operating expense"
+            description = "Operating expense"
+            lines = [
+                (accounts["5001"], suppliers[(index - 1) % len(suppliers)], amount, 0),
+                (accounts["1001"], None, 0, amount),
+            ]
+        elif template == 2:
+            type_name = "Bank Payment"
+            narration = "Purchase settled by bank"
+            description = "Purchase or materials"
+            lines = [
+                (accounts["4501"], suppliers[(index - 1) % len(suppliers)], amount, 0),
+                (accounts["1002"], None, 0, amount),
+            ]
+        elif template == 3:
+            type_name = "Bank Receipt"
+            narration = "Customer receipt through bank"
+            description = "Bank receipt"
+            lines = [
+                (accounts["1002"], None, amount, 0),
+                (accounts["1101"], customers[(index - 1) % len(customers)], 0, amount),
+            ]
+        elif template == 4:
+            type_name = "Journal Voucher"
+            narration = "Monthly payroll accrual"
+            description = "Salary accrued"
+            lines = [
+                (accounts["5002"], None, amount, 0),
+                (accounts["2003"], None, 0, amount),
+            ]
+        else:
+            type_name = "Opening Entry"
+            narration = "Opening owner capital introduced"
+            description = "Opening balance"
+            lines = [
+                (accounts["1001"], None, amount, 0),
+                (accounts["3001"], None, 0, amount),
+            ]
+
+        entry_type = entry_types[type_name]
         cursor = conn.execute("""
             INSERT INTO journal_entries
             (voucher_number, entry_date, period_id, entry_type_id, narration, status)
             VALUES (?, ?, ?, ?, ?, 'DRAFT')
         """, (
             voucher, f"2026-12-{day:02d}", period["period_id"],
-            entry_type["entry_type_id"], f"Demo journal transaction {index}",
+            entry_type["entry_type_id"], narration,
         ))
         entry_id = cursor.lastrowid
-        party_id = party_ids[(index - 1) % len(party_ids)]
-        amount = (1000 + (index * 137) % 10000) * 100
-        conn.execute("""
-            INSERT INTO journal_entry_lines
-            (entry_id, account_id, party_id, description, debit_paisa, credit_paisa)
-            VALUES (?, ?, ?, 'Demo expense', ?, 0)
-        """, (entry_id, expense["account_id"], party_id, amount))
-        conn.execute("""
-            INSERT INTO journal_entry_lines
-            (entry_id, account_id, description, debit_paisa, credit_paisa)
-            VALUES (?, ?, 'Demo cash payment', 0, ?)
-        """, (entry_id, cash["account_id"], amount))
+        for account_id, party_id, debit, credit in lines:
+            conn.execute("""
+                INSERT INTO journal_entry_lines
+                (entry_id, account_id, party_id, description, debit_paisa, credit_paisa)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (entry_id, account_id, party_id, description, debit, credit))
         conn.execute(
             "UPDATE journal_entries SET status='POSTED' WHERE entry_id=?",
             (entry_id,),

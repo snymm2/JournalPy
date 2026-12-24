@@ -53,6 +53,9 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Party History account links to Ledger
 - [x] Trial Balance account drill-down
 - [x] Journal Register
+- [x] Journal Register entry detail drill-down in read-only Journal tab
+- [x] Read-only Journal to Journal Register return clears the Journal tab
+- [x] Compact Journal Register icon actions with tooltips
 - [x] Cash/Bank Book
 - [x] Accounts Receivable / Accounts Payable summaries
 - [x] Profit and Loss
@@ -103,6 +106,8 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Voucher numbering tests
 - [x] Trial balance and ledger report tests
 - [x] Additional core report, aging, export, and Milestone 1 tests
+- [x] Varied deterministic demo journal seed tests
+- [x] Demo parties assigned to control accounts instead of revenue/expense accounts
 - [ ] Additional report/navigation test coverage
 - [ ] Broad GUI/service test coverage
 - [ ] pytest-qt rapid navigation/row lifecycle regressions
