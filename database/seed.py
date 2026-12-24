@@ -139,8 +139,7 @@ def seed_control_mappings(conn):
     ).fetchone()
     receivable = conn.execute("""
         SELECT account_id FROM accounts
-        WHERE account_code IN ('1101', '1003')
-        ORDER BY account_code LIMIT 1
+        WHERE account_code='1101'
     """).fetchone()
     if payable:
         conn.execute("""

@@ -29,6 +29,8 @@ def initialize_database(db_path=DB_PATH):
         conn.commit()
     finally:
         conn.close()
+    from database.migrations import run_migrations
+    run_migrations(db_path)
 
 
 def clear_database(db_path=DB_PATH):

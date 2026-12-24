@@ -59,6 +59,29 @@ def create_journal_entry(
     conn = get_connection(db_path) if db_path else get_connection()
     try:
         with conn:
+            period = conn.execute("""
+                SELECT p.status AS period_status, f.status AS fiscal_status
+                FROM accounting_periods p
+                JOIN fiscal_years f ON f.fiscal_year_id=p.fiscal_year_id
+                WHERE p.period_id=?
+            """, (period_id,)).fetchone()
+            if not period or period["period_status"] != "OPEN" or period["fiscal_status"] != "OPEN":
+                raise ValueError("Journal period is closed or unavailable.")
+            for line in lines:
+                account = conn.execute(
+                    "SELECT is_active, is_postable FROM accounts WHERE account_id=?",
+                    (line["account_id"],),
+                ).fetchone()
+                if not account or not account["is_active"] or not account["is_postable"]:
+                    raise ValueError("Journal contains an inactive or non-postable account.")
+                party_id = line.get("party_id")
+                if party_id:
+                    party = conn.execute(
+                        "SELECT is_active FROM parties WHERE party_id=?",
+                        (party_id,),
+                    ).fetchone()
+                    if not party or not party["is_active"]:
+                        raise ValueError("Journal contains an inactive party.")
             if not voucher_number or not str(voucher_number).strip():
                 entry_type = conn.execute(
                     "SELECT voucher_prefix FROM journal_entry_types WHERE entry_type_id=?",
@@ -178,7 +201,7 @@ def get_draft_entry(entry_id, db_path=None):
 
 
 def update_draft_entry(entry_id, entry_date, narration, lines,
-                       reference_number=None, db_path=None):
+                       reference_number=None, voucher_number=None, db_path=None):
     if len(lines) < 2:
         raise ValueError("A journal entry must contain at least two lines.")
 
@@ -191,17 +214,27 @@ def update_draft_entry(entry_id, entry_date, narration, lines,
     try:
         with conn:
             header = conn.execute(
-                "SELECT status FROM journal_entries WHERE entry_id=?",
+                "SELECT status, period_id FROM journal_entries WHERE entry_id=?",
                 (entry_id,),
             ).fetchone()
             if not header or header["status"] != "DRAFT":
                 raise ValueError("Draft entry does not exist.")
+            period = conn.execute("""
+                SELECT p.status AS period_status, f.status AS fiscal_status
+                FROM accounting_periods p
+                JOIN fiscal_years f ON f.fiscal_year_id=p.fiscal_year_id
+                WHERE p.period_id=?
+            """, (header["period_id"],)).fetchone()
+            if not period or period["period_status"] != "OPEN" or period["fiscal_status"] != "OPEN":
+                raise ValueError("Journal period is closed or unavailable.")
 
             conn.execute("""
                 UPDATE journal_entries
-                SET entry_date=?, narration=?, reference_number=?, updated_at=CURRENT_TIMESTAMP
+                SET entry_date=?, narration=?, reference_number=?,
+                    voucher_number=COALESCE(?, voucher_number),
+                    updated_at=CURRENT_TIMESTAMP
                 WHERE entry_id=? AND status='DRAFT'
-            """, (entry_date, narration, reference_number, entry_id))
+            """, (entry_date, narration, reference_number, voucher_number, entry_id))
             conn.execute("DELETE FROM journal_entry_lines WHERE entry_id=?", (entry_id,))
 
             for line in lines:
@@ -209,6 +242,20 @@ def update_draft_entry(entry_id, entry_date, narration, lines,
                 credit = int(line.get("credit_paisa", 0))
                 if debit < 0 or credit < 0 or (debit > 0) == (credit > 0):
                     raise ValueError("Each line must have either a positive debit or a positive credit.")
+                account = conn.execute(
+                    "SELECT is_active, is_postable FROM accounts WHERE account_id=?",
+                    (line["account_id"],),
+                ).fetchone()
+                if not account or not account["is_active"] or not account["is_postable"]:
+                    raise ValueError("Journal contains an inactive or non-postable account.")
+                party_id = line.get("party_id")
+                if party_id:
+                    party = conn.execute(
+                        "SELECT is_active FROM parties WHERE party_id=?",
+                        (party_id,),
+                    ).fetchone()
+                    if not party or not party["is_active"]:
+                        raise ValueError("Journal contains an inactive party.")
                 conn.execute("""
                     INSERT INTO journal_entry_lines
                     (entry_id, account_id, party_id, description, debit_paisa, credit_paisa)

@@ -100,27 +100,36 @@ def search_particulars(query="", db_path=None):
 
         for row in parties:
             roles = [role for role in (row["roles"] or "").split(", ") if role]
-            if len(roles) == 1:
+            if not roles:
+                results.append({
+                    "kind": "party",
+                    "id": row["party_id"],
+                    "label": f"{row['party_name']} — no role",
+                    "account_id": None,
+                    "party_id": row["party_id"],
+                    "roles": [],
+                })
+                continue
+            for role in roles:
                 try:
                     resolved = resolve_party_control(
-                        row["party_id"], roles[0], db_path
+                        row["party_id"], role, db_path
                     )
                     label = (
                         f"{row['party_name']} — {resolved['account_name']} "
-                        f"[{roles[0]}]"
+                        f"[{role}]"
                     )
                 except ValueError:
-                    label = f"{row['party_name']} — unmapped [{roles[0]}]"
-            else:
-                label = f"{row['party_name']} — choose role"
-            results.append({
-                "kind": "party",
-                "id": row["party_id"],
-                "label": label,
-                "account_id": None,
-                "party_id": row["party_id"],
-                "roles": roles,
-            })
+                    label = f"{row['party_name']} — unmapped [{role}]"
+                results.append({
+                    "kind": "party",
+                    "id": f"{row['party_id']}:{role}",
+                    "label": label,
+                    "account_id": None,
+                    "party_id": row["party_id"],
+                    "role_type": role,
+                    "roles": [role],
+                })
         return results
     finally:
         conn.close()

@@ -1,0 +1,2 @@
+-- The canonical schema is applied before migrations in database.db.initialize_database.
+-- This baseline migration intentionally contains no SQL.

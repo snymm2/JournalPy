@@ -9,7 +9,7 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Integer-paisa monetary storage
 - [x] Additive starter seed data
 - [x] Explicit full database clear/reinitialize
-- [ ] Schema migration framework for evolving installations
+- [x] Lightweight forward-only schema migration runner
 - [ ] Configurable/portable application database location
 
 ## Accounts and parties
@@ -17,14 +17,16 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Chart of accounts list/create/edit
 - [x] Searchable account selectors
 - [x] Party create/list/roles
+- [x] Independent multi-role party assignment (customer and supplier roles may coexist)
 - [x] Party transaction history
+- [x] Party History role/control-account filtering
 - [x] Party edit/details
 - [x] Party-to-account and account-to-party navigation
 - [ ] Party identifications edit UI
 - [ ] Full account archive/deactivate workflow
 - [ ] Account hierarchy cycle enforcement at database boundary
 - [ ] Party archive
-- [ ] Party subledger/control-account configuration
+- [x] Party subledger/control-account configuration
 
 ## Journals
 
@@ -34,11 +36,13 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Draft list/edit/delete
 - [x] Unified journal particulars area with account and optional party search
 - [x] Unified account/party particulars resolver
+- [x] Dual-role party particulars presented as separate role/control-account choices
 - [x] Settings/fiscal-period UI
+- [x] Accounting-period close/reopen controls
 - [x] Inline validation/error presentation
-- [ ] Voucher numbering
+- [x] Voucher numbering
 - [x] Automatic type/year voucher numbering when voucher is blank or "-"; manual vouchers remain supported
-- [ ] Journal reversals/corrections
+- [x] Journal reversal drafts/corrections foundation
 - [ ] Journal templates
 
 ## Reports and exports
@@ -77,6 +81,8 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 - [x] Journal Register tab
 - [x] Cash/Bank tab
 - [x] Consistent journal/settings inline validation/error presentation
+- [x] Draft post success/error feedback in-page without success modal
+- [x] Semantic table selection/hover and status styling
 - [ ] Consistent validation across remaining screens
 
 ## CLI
@@ -91,13 +97,17 @@ Status: `[x]` implemented, `[ ]` to introduce, `[-]` deferred.
 
 - [x] Basic journal and MVP service tests
 - [x] Particulars resolver tests
+- [x] Dual-role particulars and Party History tests
+- [x] Draft post feedback and party-role UI tests
 - [x] Journal UI lifecycle tests
 - [x] Voucher numbering tests
 - [x] Trial balance and ledger report tests
-- [ ] Additional report and navigation tests
+- [x] Additional core report, aging, export, and Milestone 1 tests
+- [ ] Additional report/navigation test coverage
 - [ ] Broad GUI/service test coverage
 - [ ] pytest-qt rapid navigation/row lifecycle regressions
-- [ ] Backup/restore
+- [x] Backup/restore service and CLI
+- [ ] Backup/restore GUI
 - [ ] Packaging/distribution
 - [ ] User documentation
 

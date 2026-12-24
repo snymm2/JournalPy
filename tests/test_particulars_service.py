@@ -82,6 +82,36 @@ class ParticularsServiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_party_control(party_id, None, self.db_path)
 
+    def test_dual_role_party_search_returns_one_selectable_particular_per_role(self):
+        conn = get_connection(self.db_path)
+        party_id = conn.execute(
+            "SELECT party_id FROM parties WHERE party_code='SUP-1'"
+        ).fetchone()["party_id"]
+        debtor_id = conn.execute(
+            "SELECT account_id FROM accounts WHERE account_code='1101'"
+        ).fetchone()["account_id"]
+        with conn:
+            conn.execute(
+                "INSERT INTO party_roles (party_id, role_type) VALUES (?, 'CUSTOMER')",
+                (party_id,),
+            )
+            conn.execute("""
+                INSERT INTO party_control_mappings
+                (role_type, account_id) VALUES ('CUSTOMER', ?)
+            """, (debtor_id,))
+        conn.close()
+
+        role_results = [
+            row for row in search_particulars("ABC", self.db_path)
+            if row["kind"] == "party"
+            and row["party_id"] == party_id
+        ]
+        self.assertEqual(
+            {row["role_type"] for row in role_results},
+            {"CUSTOMER", "SUPPLIER"},
+        )
+        self.assertEqual(len(role_results), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

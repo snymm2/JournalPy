@@ -71,7 +71,8 @@ def update_party(party_id, party_name, party_type, party_code=None, phone=None,
         conn.close()
 
 
-def get_party_transactions(party_id, start_date=None, end_date=None, account_id=None, db_path=None):
+def get_party_transactions(party_id, start_date=None, end_date=None, account_id=None,
+                           db_path=None, role_type=None):
     clauses = ["je.status = 'POSTED'", "l.party_id = ?"]
     params = [party_id]
     if start_date:
@@ -101,6 +102,30 @@ def get_party_transactions(party_id, start_date=None, end_date=None, account_id=
         running_paisa = 0
         for row in rows:
             item = dict(row)
+            transaction_roles = []
+            party_roles = conn.execute(
+                "SELECT role_type FROM party_roles WHERE party_id=?",
+                (party_id,),
+            ).fetchall()
+            for party_role in party_roles:
+                role = party_role["role_type"]
+                override = conn.execute("""
+                    SELECT account_id FROM party_control_overrides
+                    WHERE party_id=? AND role_type=?
+                """, (party_id, role)).fetchone()
+                if override:
+                    control_account_id = override["account_id"]
+                else:
+                    mapping = conn.execute("""
+                        SELECT account_id FROM party_control_mappings
+                        WHERE role_type=? AND is_active=1
+                    """, (role,)).fetchone()
+                    control_account_id = mapping["account_id"] if mapping else None
+                if control_account_id == item["account_id"]:
+                    transaction_roles.append(role)
+            item["roles"] = ", ".join(transaction_roles)
+            if role_type and role_type not in transaction_roles:
+                continue
             running_paisa += item["debit_paisa"] - item["credit_paisa"]
             item["running_paisa"] = running_paisa
             transactions.append(item)

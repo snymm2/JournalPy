@@ -8,6 +8,7 @@ from services.journal_service import (
     create_journal_entry, delete_draft_entry, get_draft_entry,
     list_draft_entries, post_journal_entry, update_draft_entry,
 )
+from services.party_service import create_party, get_party_transactions
 
 
 class MvpServiceTests(unittest.TestCase):
@@ -68,10 +69,11 @@ class MvpServiceTests(unittest.TestCase):
             entry_id, "2026-06-02", "Updated", [
                 {"account_id": debit_id, "debit_paisa": 2000, "credit_paisa": 0},
                 {"account_id": credit_id, "debit_paisa": 0, "credit_paisa": 2000},
-            ], db_path=self.db_path,
+            ], voucher_number="TEST-UPDATED", db_path=self.db_path,
         )
         header, lines = get_draft_entry(entry_id, self.db_path)
         self.assertEqual(header["narration"], "Updated")
+        self.assertEqual(header["voucher_number"], "TEST-UPDATED")
         self.assertEqual(sum(line["debit_paisa"] for line in lines), 2000)
         post_journal_entry(entry_id, self.db_path)
         with self.assertRaises(ValueError):
@@ -83,6 +85,63 @@ class MvpServiceTests(unittest.TestCase):
             "SELECT fiscal_year_id FROM fiscal_years"
         ).fetchone()["fiscal_year_id"]
         conn.close()
+
+    def test_party_history_can_filter_dual_role_control_accounts(self):
+        conn = get_connection(self.db_path)
+        with conn:
+            ar_id = conn.execute("""
+                INSERT INTO accounts (account_code, account_name, account_type)
+                VALUES ('1101-DUAL', 'Accounts Receivable', 'ASSET')
+            """).lastrowid
+            ap_id = conn.execute("""
+                INSERT INTO accounts (account_code, account_name, account_type)
+                VALUES ('2001-DUAL', 'Accounts Payable', 'LIABILITY')
+            """).lastrowid
+            expense_id = conn.execute("""
+                INSERT INTO accounts (account_code, account_name, account_type)
+                VALUES ('5001-DUAL', 'Expense', 'EXPENSE')
+            """).lastrowid
+            conn.executemany("""
+                INSERT INTO party_control_mappings (role_type, account_id)
+                VALUES (?, ?)
+            """, [('CUSTOMER', ar_id), ('SUPPLIER', ap_id)])
+        conn.close()
+
+        party_id = create_party(
+            "Dual Role Party", "ORGANIZATION", roles=["CUSTOMER", "SUPPLIER"],
+            db_path=self.db_path,
+        )
+        create_journal_entry(
+            "DUAL-CUSTOMER", "2026-06-01", self.period_id, self.entry_type_id,
+            "Customer transaction", [
+                {"account_id": ar_id, "party_id": party_id,
+                 "debit_paisa": 1000, "credit_paisa": 0},
+                {"account_id": expense_id, "debit_paisa": 0, "credit_paisa": 1000},
+            ], db_path=self.db_path,
+        )
+        create_journal_entry(
+            "DUAL-SUPPLIER", "2026-06-02", self.period_id, self.entry_type_id,
+            "Supplier transaction", [
+                {"account_id": expense_id, "debit_paisa": 1000, "credit_paisa": 0},
+                {"account_id": ap_id, "party_id": party_id,
+                 "debit_paisa": 0, "credit_paisa": 1000},
+            ], db_path=self.db_path,
+        )
+        conn = get_connection(self.db_path)
+        conn.execute("UPDATE journal_entries SET status='POSTED'")
+        conn.commit()
+        conn.close()
+
+        all_rows = get_party_transactions(party_id, db_path=self.db_path)
+        customer_rows = get_party_transactions(
+            party_id, db_path=self.db_path, role_type="CUSTOMER"
+        )
+        supplier_rows = get_party_transactions(
+            party_id, db_path=self.db_path, role_type="SUPPLIER"
+        )
+        self.assertEqual(len(all_rows), 2)
+        self.assertEqual([row["roles"] for row in customer_rows], ["CUSTOMER"])
+        self.assertEqual([row["roles"] for row in supplier_rows], ["SUPPLIER"])
         conn = get_connection(self.db_path)
         with self.assertRaises(Exception):
             with conn:

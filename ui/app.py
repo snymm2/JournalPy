@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMainWindow, QMessageBox, QPushButton, QCheckBox, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QListWidget,
-    QListWidgetItem, QStackedWidget,
+    QListWidgetItem, QStackedWidget, QHeaderView, QScrollArea, QGroupBox,
+    QSizePolicy,
 )
 
 from database.db import initialize_database, get_connection
@@ -29,6 +30,8 @@ from services.party_service import (
     create_party, get_party_transactions, list_parties, update_party,
 )
 from services.particulars_service import resolve_party_control, search_particulars
+from services.period_service import close_period, reopen_period
+from services.reversal_service import create_reversal_draft
 
 
 class DataChanges(QObject):
@@ -37,6 +40,7 @@ class DataChanges(QObject):
     drafts_changed = Signal()
     open_party_history = Signal(int, object)
     open_account_ledger = Signal(int, object)
+    draft_updated = Signal()
 
 
 CHANGES = DataChanges()
@@ -50,6 +54,13 @@ def fill_table(table, rows, columns):
         for column_index, (_, key) in enumerate(columns):
             value = row.get(key, "")
             table.setItem(row_index, column_index, QTableWidgetItem("" if value is None else str(value)))
+
+
+def configure_link_column(table, column, width):
+    table.horizontalHeader().setSectionResizeMode(
+        column, QHeaderView.ResizeMode.Fixed
+    )
+    table.setColumnWidth(column, width)
 
 
 def rupees_to_paisa(text):
@@ -210,8 +221,15 @@ class PartiesWidget(QWidget):
         self.code = QLineEdit()
         self.party_type = QComboBox()
         self.party_type.addItems(["ORGANIZATION", "INDIVIDUAL"])
-        self.role = QComboBox()
-        self.role.addItems(["CUSTOMER", "SUPPLIER", "EMPLOYEE", "OTHER"])
+        self.role_checks = {
+            role: QCheckBox(role.title())
+            for role in ("CUSTOMER", "SUPPLIER", "EMPLOYEE", "OTHER")
+        }
+        roles_widget = QWidget()
+        roles_layout = QHBoxLayout(roles_widget)
+        roles_layout.setContentsMargins(0, 0, 0, 0)
+        for check in self.role_checks.values():
+            roles_layout.addWidget(check)
         self.phone = QLineEdit()
         self.email = QLineEdit()
         self.address = QLineEdit()
@@ -220,7 +238,7 @@ class PartiesWidget(QWidget):
         form.addRow("Name", self.name)
         form.addRow("Code", self.code)
         form.addRow("Party type", self.party_type)
-        form.addRow("Role", self.role)
+        form.addRow("Roles", roles_widget)
         form.addRow("Phone", self.phone)
         form.addRow("Email", self.email)
         form.addRow("Address", self.address)
@@ -247,6 +265,8 @@ class PartiesWidget(QWidget):
         self.email.clear()
         self.address.clear()
         self.active.setChecked(True)
+        for check in self.role_checks.values():
+            check.setChecked(False)
         self.save_button.setText("Add party")
 
     def load_selected(self):
@@ -267,8 +287,8 @@ class PartiesWidget(QWidget):
         self.address.setText(party["address"] or "")
         self.active.setChecked(bool(party["is_active"]))
         roles = [role for role in (party["roles"] or "").split(", ") if role]
-        if roles:
-            self.role.setCurrentText(roles[0])
+        for role, check in self.role_checks.items():
+            check.setChecked(role in roles)
         self.save_button.setText("Update party")
 
     def save_party(self):
@@ -276,13 +296,17 @@ class PartiesWidget(QWidget):
             QMessageBox.warning(self, "Validation", "Party name is required.")
             return
         try:
+            roles = [
+                role for role, check in self.role_checks.items()
+                if check.isChecked()
+            ]
             args = (
                 self.name.text().strip(), self.party_type.currentText(),
                 self.code.text().strip() or None,
                 self.phone.text().strip() or None,
                 self.email.text().strip() or None,
                 self.address.text().strip() or None,
-                [self.role.currentText()],
+                roles,
             )
             if self.party_id:
                 update_party(
@@ -573,9 +597,12 @@ class JournalWidget(QWidget):
                 party_id = None
             else:
                 roles = selected.get("roles", [])
-                if len(roles) != 1:
-                    raise ValueError("Choose a party role mapping for this particular.")
-                resolved = resolve_party_control(selected["party_id"], roles[0])
+                role_type = selected.get("role_type")
+                if not role_type and len(roles) == 1:
+                    role_type = roles[0]
+                if not role_type:
+                    raise ValueError("Choose a party role for this particular.")
+                resolved = resolve_party_control(selected["party_id"], role_type)
                 account_id = resolved["account_id"]
                 party_id = resolved["party_id"]
             def text(col):
@@ -602,11 +629,17 @@ class JournalWidget(QWidget):
                     self.editing_entry_id, self.date.text().strip(),
                     self.narration.text().strip(), lines,
                     self.reference.text().strip() or None,
+                    voucher_number=self.voucher.text().strip() or None,
                 )
             else:
                 with get_connection() as conn:
                     period = conn.execute(
-                        "SELECT period_id FROM accounting_periods WHERE status='OPEN' ORDER BY period_id DESC LIMIT 1"
+                        """
+                        SELECT period_id FROM accounting_periods
+                        WHERE status='OPEN' AND start_date <= ? AND end_date >= ?
+                        ORDER BY start_date DESC LIMIT 1
+                        """,
+                        (self.date.text().strip(), self.date.text().strip()),
                     ).fetchone()
                     entry_type = conn.execute(
                         "SELECT entry_type_id FROM journal_entry_types WHERE type_name='Journal Voucher'"
@@ -626,6 +659,8 @@ class JournalWidget(QWidget):
         self.validation_message.setText("Draft saved.")
         self.validation_message.setStyleSheet("color: #067647;")
         CHANGES.drafts_changed.emit()
+        if self.editing_entry_id:
+            CHANGES.draft_updated.emit()
         self.clear()
 
     def load_draft(self, entry_id):
@@ -636,7 +671,7 @@ class JournalWidget(QWidget):
             return
         self.editing_entry_id = entry_id
         self.voucher.setText(header["voucher_number"])
-        self.voucher.setEnabled(False)
+        self.voucher.setEnabled(True)
         self.date.setText(header["entry_date"])
         self.narration.setText(header["narration"] or "")
         self.reference.setText(header["reference_number"] or "")
@@ -687,6 +722,13 @@ class PartyHistoryWidget(QWidget):
         refresh.clicked.connect(self.refresh)
         controls.addWidget(QLabel("Party"))
         controls.addWidget(self.party)
+        self.role_filter = QComboBox()
+        self.role_filter.addItem("All roles", None)
+        self.role_filter.addItem("Customer", "CUSTOMER")
+        self.role_filter.addItem("Supplier", "SUPPLIER")
+        self.role_filter.currentIndexChanged.connect(self.refresh)
+        controls.addWidget(QLabel("Role"))
+        controls.addWidget(self.role_filter)
         controls.addWidget(QLabel("From"))
         controls.addWidget(self.start_date)
         controls.addWidget(QLabel("To"))
@@ -727,6 +769,7 @@ class PartyHistoryWidget(QWidget):
             self.start_date.text().strip() or None,
             self.end_date.text().strip() or None,
             getattr(self, "navigate_account_id", None),
+            role_type=self.role_filter.currentData(),
         )
         for row in rows:
             row["debit"] = row["debit_paisa"] / 100
@@ -734,18 +777,21 @@ class PartyHistoryWidget(QWidget):
             row["running"] = row["running_paisa"] / 100
         fill_table(self.table, rows, [
             ("Date", "entry_date"), ("Voucher", "voucher_number"), ("Account", "account_name"),
-            ("Debit", "debit"), ("Credit", "credit"), ("Running", "running"),
+            ("Role", "roles"), ("Debit", "debit"), ("Credit", "credit"), ("Running", "running"),
         ])
         for row_index, item in enumerate(rows):
             if not item.get("account_id"):
                 continue
             button = QPushButton(item["account_name"])
             button.setToolTip("Open account ledger")
+            button.setMinimumHeight(24)
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             button.clicked.connect(
                 lambda _checked=False, account_id=item["account_id"]:
                 CHANGES.open_account_ledger.emit(account_id, {})
             )
             self.table.setCellWidget(row_index, 2, button)
+        configure_link_column(self.table, 2, 240)
 
 
 class DraftsWidget(QWidget):
@@ -763,6 +809,9 @@ class DraftsWidget(QWidget):
         buttons.addWidget(refresh)
         buttons.addStretch()
         layout.addLayout(buttons)
+        self.status = QLabel("")
+        self.status.setObjectName("statusMessage")
+        layout.addWidget(self.status)
         CHANGES.drafts_changed.connect(self.refresh)
         self.refresh()
 
@@ -818,10 +867,16 @@ class DraftsWidget(QWidget):
         try:
             post_journal_entry(entry_id)
         except Exception as exc:
-            QMessageBox.critical(self, "Error", str(exc))
+            self.status.setText(f"Could not post draft: {exc}")
+            self.status.setProperty("state", "error")
+            self.status.style().unpolish(self.status)
+            self.status.style().polish(self.status)
             return
         CHANGES.drafts_changed.emit()
-        QMessageBox.information(self, "Journal", "Draft posted.")
+        self.status.setText("Draft posted.")
+        self.status.setProperty("state", "success")
+        self.status.style().unpolish(self.status)
+        self.status.style().polish(self.status)
 
     def delete_id(self, entry_id):
         if QMessageBox.question(self, "Delete draft", "Delete this draft entry?") != QMessageBox.Yes:
@@ -882,6 +937,36 @@ class JournalRegisterWidget(QWidget):
             ("ID", "entry_id"), ("Date", "entry_date"), ("Voucher", "voucher_number"),
             ("Type", "type_name"), ("Reference", "reference_number"), ("Narration", "narration"),
         ])
+        self.table.setColumnCount(7)
+        self.table.setHorizontalHeaderLabels([
+            "ID", "Date", "Voucher", "Type", "Reference", "Narration", "Actions"
+        ])
+        for row, entry in enumerate(data):
+            actions = QWidget()
+            action_layout = QHBoxLayout(actions)
+            action_layout.setContentsMargins(2, 2, 2, 2)
+            reversal = QPushButton("Reverse")
+            reversal.clicked.connect(
+                lambda _checked=False, entry_id=entry["entry_id"]: self.create_reversal(entry_id)
+            )
+            action_layout.addWidget(reversal)
+            self.table.setCellWidget(row, 6, actions)
+
+    def create_reversal(self, entry_id):
+        if QMessageBox.question(
+            self, "Reverse journal", "Create a draft reversal for this posted entry?"
+        ) != QMessageBox.Yes:
+            return
+        try:
+            reversal_id = create_reversal_draft(entry_id)
+        except Exception as exc:
+            QMessageBox.critical(self, "Error", str(exc))
+            return
+        CHANGES.drafts_changed.emit()
+        QMessageBox.information(
+            self, "Journal", f"Reversal draft #{reversal_id} created."
+        )
+        self.refresh()
 
 
 class CashBankWidget(QWidget):
@@ -1007,6 +1092,8 @@ class LedgerWidget(QWidget):
                 continue
             button = QPushButton(item["party_name"])
             button.setToolTip("Open party history")
+            button.setMinimumHeight(24)
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             button.clicked.connect(
                 lambda _checked=False, party_id=item["party_id"],
                 account_id=self.account.currentData():
@@ -1020,6 +1107,7 @@ class LedgerWidget(QWidget):
                 )
             )
             self.table.setCellWidget(row_index, 3, button)
+        configure_link_column(self.table, 3, 220)
 
 
 class TrialBalanceWidget(QWidget):
@@ -1052,11 +1140,14 @@ class TrialBalanceWidget(QWidget):
             for row_index, row in enumerate(self.rows):
                 button = QPushButton(row["account_name"])
                 button.setToolTip("Open account ledger")
+                button.setMinimumHeight(24)
+                button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
                 button.clicked.connect(
                     lambda _checked=False, account_id=row["account_id"]:
                     CHANGES.open_account_ledger.emit(account_id, {})
                 )
                 self.table.setCellWidget(row_index, 1, button)
+            configure_link_column(self.table, 1, 240)
         except Exception as exc:
             QMessageBox.critical(self, "Error", str(exc))
 
@@ -1160,52 +1251,166 @@ class AgingWidget(QWidget):
 class SettingsWidget(QWidget):
     def __init__(self):
         super().__init__()
-        layout = QVBoxLayout(self)
-        organization = QFormLayout()
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameStyle(0)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+
+        top_layout = QHBoxLayout()
+        top_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        organization_group = QGroupBox("Organization")
+        organization = QFormLayout(organization_group)
+        organization.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.organization_name = QLineEdit()
         self.pan = QLineEdit()
         self.address = QLineEdit()
         self.phone = QLineEdit()
         self.email = QLineEdit()
+        for field in (
+            self.organization_name, self.pan, self.address, self.phone, self.email
+        ):
+            field.setMaximumWidth(380)
         organization.addRow("Organization name", self.organization_name)
         organization.addRow("PAN", self.pan)
         organization.addRow("Address", self.address)
         organization.addRow("Phone", self.phone)
         organization.addRow("Email", self.email)
-        layout.addLayout(organization)
 
         org_save = QPushButton("Save organization")
         org_save.clicked.connect(self.save_organization)
-        layout.addWidget(org_save)
+        organization.addRow("", org_save)
 
-        fiscal = QFormLayout()
+        fiscal_group = QGroupBox("Fiscal year")
+        fiscal = QFormLayout(fiscal_group)
+        fiscal.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.fiscal_name = QLineEdit()
         self.fiscal_start = QLineEdit()
         self.fiscal_end = QLineEdit()
+        for field in (self.fiscal_name, self.fiscal_start, self.fiscal_end):
+            field.setMaximumWidth(380)
         fiscal.addRow("Fiscal year name", self.fiscal_name)
         fiscal.addRow("Start (YYYY-MM-DD)", self.fiscal_start)
         fiscal.addRow("End (YYYY-MM-DD)", self.fiscal_end)
-        layout.addLayout(fiscal)
         fiscal_save = QPushButton("Add fiscal year")
         fiscal_save.clicked.connect(self.save_fiscal_year)
-        layout.addWidget(fiscal_save)
+        fiscal.addRow("", fiscal_save)
 
-        periods = QFormLayout()
+        top_layout.addWidget(organization_group, 1)
+        top_layout.addWidget(fiscal_group, 1)
+        layout.addLayout(top_layout)
+
+        periods_group = QGroupBox("Accounting period")
+        periods = QFormLayout(periods_group)
+        periods.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.period_fiscal_year = QComboBox()
         self.period_name = QLineEdit()
         self.period_start = QLineEdit()
         self.period_end = QLineEdit()
+        self.period_fiscal_year.setMaximumWidth(380)
+        for field in (self.period_name, self.period_start, self.period_end):
+            field.setMaximumWidth(380)
+        periods.addRow("Fiscal year", self.period_fiscal_year)
         periods.addRow("Period name", self.period_name)
         periods.addRow("Start (YYYY-MM-DD)", self.period_start)
         periods.addRow("End (YYYY-MM-DD)", self.period_end)
-        layout.addLayout(periods)
         period_save = QPushButton("Add accounting period")
         period_save.clicked.connect(self.save_period)
-        layout.addWidget(period_save)
+        periods.addRow("", period_save)
+        self.period_select = QComboBox()
+        close_period_button = QPushButton("Close period")
+        close_period_button.clicked.connect(self.close_selected_period)
+        reopen_period_button = QPushButton("Reopen period")
+        reopen_period_button.clicked.connect(self.reopen_selected_period)
+        period_actions = QHBoxLayout()
+        period_actions.addWidget(self.period_select)
+        period_actions.addWidget(close_period_button)
+        period_actions.addWidget(reopen_period_button)
+        periods.addRow("Period status", period_actions)
+        layout.addWidget(periods_group)
+
+        self.fiscal_period_table = QTableWidget()
+        table_label = QLabel("Fiscal years and periods")
+        table_label.setStyleSheet("font-weight: 600;")
+        layout.addWidget(table_label)
+        layout.addWidget(self.fiscal_period_table)
 
         self.message = QLabel("")
         layout.addWidget(self.message)
         layout.addStretch()
+        scroll.setWidget(content)
+        root_layout.addWidget(scroll)
         self.load_organization()
+        self.refresh_fiscal_periods()
+
+    def refresh_fiscal_periods(self):
+        current = self.period_fiscal_year.currentData()
+        self.period_fiscal_year.clear()
+        with get_connection() as conn:
+            years = conn.execute(
+                "SELECT fiscal_year_id, year_name, start_date, end_date, status FROM fiscal_years ORDER BY start_date"
+            ).fetchall()
+            periods = conn.execute("""
+                SELECT p.period_id, p.period_name, p.start_date, p.end_date, p.status, f.year_name
+                FROM accounting_periods p
+                JOIN fiscal_years f ON f.fiscal_year_id=p.fiscal_year_id
+                ORDER BY f.start_date, p.start_date
+            """).fetchall()
+        for year in years:
+            self.period_fiscal_year.addItem(
+                f"{year['year_name']} ({year['start_date']} to {year['end_date']})",
+                year["fiscal_year_id"],
+            )
+        index = self.period_fiscal_year.findData(current)
+        if index >= 0:
+            self.period_fiscal_year.setCurrentIndex(index)
+        rows = [dict(row) for row in periods]
+        fill_table(self.fiscal_period_table, rows, [
+            ("Fiscal year", "year_name"), ("Period", "period_name"),
+            ("Start", "start_date"), ("End", "end_date"), ("Status", "status"),
+        ])
+        period_current = getattr(self.period_select, "currentData", lambda: None)()
+        self.period_select.clear()
+        for period in periods:
+            self.period_select.addItem(
+                f"{period['year_name']} — {period['period_name']} ({period['status']})",
+                period["period_id"],
+            )
+        index = self.period_select.findData(period_current)
+        if index >= 0:
+            self.period_select.setCurrentIndex(index)
+
+    def close_selected_period(self):
+        period_id = self.period_select.currentData()
+        if not period_id:
+            self.show_message("Select an accounting period.", True)
+            return
+        try:
+            close_period(period_id)
+        except Exception as exc:
+            self.show_message(str(exc), True)
+            return
+        self.show_message("Accounting period closed.")
+        self.refresh_fiscal_periods()
+
+    def reopen_selected_period(self):
+        period_id = self.period_select.currentData()
+        if not period_id:
+            self.show_message("Select an accounting period.", True)
+            return
+        try:
+            reopen_period(period_id)
+        except Exception as exc:
+            self.show_message(str(exc), True)
+            return
+        self.show_message("Accounting period reopened.")
+        self.refresh_fiscal_periods()
 
     def show_message(self, text, error=False):
         self.message.setText(text)
@@ -1275,6 +1480,7 @@ class SettingsWidget(QWidget):
             self.show_message(str(exc), True)
             return
         self.show_message("Fiscal year added.")
+        self.refresh_fiscal_periods()
 
     def save_period(self):
         try:
@@ -1282,19 +1488,17 @@ class SettingsWidget(QWidget):
             date.fromisoformat(self.period_end.text().strip())
             if not self.period_name.text().strip():
                 raise ValueError("Period name is required.")
+            fiscal_year_id = self.period_fiscal_year.currentData()
+            if not fiscal_year_id:
+                raise ValueError("Select a fiscal year.")
             with get_connection() as conn:
-                fiscal = conn.execute(
-                    "SELECT fiscal_year_id FROM fiscal_years WHERE status='OPEN' ORDER BY fiscal_year_id DESC LIMIT 1"
-                ).fetchone()
-                if not fiscal:
-                    raise ValueError("Add an open fiscal year first.")
                 with conn:
                     conn.execute("""
                         INSERT INTO accounting_periods
                         (fiscal_year_id, period_name, start_date, end_date, status)
                         VALUES (?, ?, ?, ?, 'OPEN')
                     """, (
-                        fiscal["fiscal_year_id"],
+                        fiscal_year_id,
                         self.period_name.text().strip(),
                         self.period_start.text().strip(),
                         self.period_end.text().strip(),
@@ -1303,6 +1507,7 @@ class SettingsWidget(QWidget):
             self.show_message(str(exc), True)
             return
         self.show_message("Accounting period added.")
+        self.refresh_fiscal_periods()
 
 
 class MainWindow(QMainWindow):
@@ -1370,6 +1575,9 @@ class MainWindow(QMainWindow):
             (nav.setCurrentRow(pages.index(("Ledger", ledger))),
              ledger.navigate(account_id, context))
         )
+        CHANGES.draft_updated.connect(
+            lambda: nav.setCurrentRow(pages.index(("Draft Entries", drafts)))
+        )
         self.setCentralWidget(root)
         self.setStyleSheet("""
             QWidget { background: #f4f7fb; color: #172033; font-size: 13px; }
@@ -1385,6 +1593,10 @@ class MainWindow(QMainWindow):
             QPushButton:pressed { background: #dceaff; }
             QCheckBox { spacing: 6px; }
             QLabel { background: transparent; }
+            QLabel#statusMessage[state="success"] { color: #067647; padding: 6px 8px; }
+            QLabel#statusMessage[state="error"] { color: #b42318; padding: 6px 8px; }
+            QTableWidget::item:selected { background: #dceaff; color: #172033; }
+            QTableWidget::item:hover { background: #eef5fc; }
         """)
 
 
